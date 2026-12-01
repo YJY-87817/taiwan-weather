@@ -8,15 +8,20 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
+import android.graphics.Color
+import androidx.activity.SystemBarStyle
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.core.content.edit
+import androidx.core.graphics.drawable.toDrawable
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import tw.personal.cwaweather.ui.TaiwanWeatherTheme
 import tw.personal.cwaweather.ui.WeatherScreen
+import tw.personal.cwaweather.ui.windowBackground
 
 class MainActivity : ComponentActivity() {
     private val viewModel: WeatherViewModel by viewModels { WeatherViewModel.Factory }
@@ -32,11 +37,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        val settings = getSharedPreferences("settings", MODE_PRIVATE)
+        applyTheme(settings.getBoolean(KEY_DARK_THEME, false))
 
         setContent {
-            val colors = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()
-            MaterialTheme(colorScheme = colors) {
+            // The app's own choice, made with the sun and moon button; it does not follow the system setting.
+            var darkTheme by rememberSaveable { mutableStateOf(settings.getBoolean(KEY_DARK_THEME, false)) }
+            TaiwanWeatherTheme(dark = darkTheme) {
                 val state by viewModel.uiState.collectAsStateWithLifecycle()
                 // Runs for a new ViewModel and after a key is saved, but not for a recreated activity.
                 LaunchedEffect(state.startPending) {
@@ -44,6 +51,12 @@ class MainActivity : ComponentActivity() {
                 }
                 WeatherScreen(
                     state = state,
+                    darkTheme = darkTheme,
+                    onToggleTheme = {
+                        darkTheme = !darkTheme
+                        settings.edit { putBoolean(KEY_DARK_THEME, darkTheme) }
+                        applyTheme(darkTheme)
+                    },
                     onShowPicker = viewModel::setShowPicker,
                     onRefresh = viewModel::refresh,
                     onUseDeviceLocation = ::requestDeviceLocation,
@@ -56,6 +69,17 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    /** Matches the window and the system bar icons to the theme, which may differ from the system's. */
+    private fun applyTheme(dark: Boolean) {
+        val bars = if (dark) {
+            SystemBarStyle.dark(Color.TRANSPARENT)
+        } else {
+            SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+        }
+        enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
+        window.setBackgroundDrawable(windowBackground(dark).toDrawable())
     }
 
     private fun start() {
@@ -74,5 +98,9 @@ class MainActivity : ComponentActivity() {
         } else {
             locationPermission.launch(permission)
         }
+    }
+
+    private companion object {
+        const val KEY_DARK_THEME = "dark_theme"
     }
 }

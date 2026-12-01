@@ -1,7 +1,10 @@
 package tw.personal.cwaweather.ui
 
+import java.time.LocalDate
 import java.time.OffsetDateTime
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import tw.personal.cwaweather.data.Place
@@ -68,35 +71,66 @@ class DisplayTest {
     private fun time(text: String) = OffsetDateTime.parse(text)
 
     @Test
-    fun chartPlacesTimesByHowFarApartTheyAre() {
-        // One hour, then three hours: the middle point belongs a quarter of the way along, not half.
-        val times = listOf(time("2026-11-05T12:00+08:00"), time("2026-11-05T13:00+08:00"), time("2026-11-05T16:00+08:00"))
-        val scale = ChartScale(times)
-        assertEquals(0f, scale.fraction(times[0]), 0f)
-        assertEquals(0.25f, scale.fraction(times[1]), 1e-6f)
-        assertEquals(1f, scale.fraction(times[2]), 0f)
-    }
-
-    @Test
-    fun chartMarksEachTaiwanMidnightInRange() {
-        val scale = ChartScale(listOf(time("2026-11-05T12:00+08:00"), time("2026-11-07T09:00+08:00")))
-        assertEquals(
-            listOf(time("2026-11-06T00:00+08:00"), time("2026-11-07T00:00+08:00")),
-            scale.dayStarts,
+    fun forecastStripMarksEachTaiwanMidnight() {
+        val times = listOf(
+            time("2026-11-05T22:00+08:00"),
+            time("2026-11-05T23:00+08:00"),
+            time("2026-11-06T00:00+08:00"),
+            time("2026-11-06T21:00+08:00"),
+            time("2026-11-07T00:00+08:00"),
         )
+        assertEquals(listOf(2, 4), dayBreaks(times))
     }
 
     @Test
-    fun chartDaysFollowTaiwanTimeWhateverOffsetTheTimesCarry() {
-        // 04:00 UTC to 20:00 UTC is 12:00 to 04:00 the next day in Taiwan.
-        val scale = ChartScale(listOf(time("2026-11-05T04:00Z"), time("2026-11-05T20:00Z")))
-        assertEquals(1, scale.dayStarts.size)
-        assertTrue(scale.dayStarts.single().isEqual(time("2026-11-06T00:00+08:00")))
+    fun forecastStripDaysFollowTaiwanTimeWhateverOffsetTheTimesCarry() {
+        // 15:00 UTC is 23:00 in Taiwan and 16:00 UTC is midnight, though both fall on one UTC day.
+        assertEquals(listOf(1), dayBreaks(listOf(time("2026-11-05T15:00Z"), time("2026-11-05T16:00Z"))))
     }
 
     @Test
-    fun chartWithASingleInstantDoesNotDivideByZero() {
-        val only = time("2026-11-05T12:00+08:00")
-        assertEquals(0f, ChartScale(listOf(only, only)).fraction(only), 0f)
+    fun nightFollowsTaiwanTime() {
+        assertTrue(isNight(time("2026-11-05T12:00Z"))) // 20:00 in Taiwan
+        assertFalse(isNight(time("2026-11-05T01:00Z"))) // 09:00 in Taiwan
+    }
+
+    @Test
+    fun weatherTextPicksAPicture() {
+        assertEquals(WeatherKind.Clear, weatherKind("晴"))
+        assertEquals(WeatherKind.PartlyCloudy, weatherKind("晴時多雲"))
+        assertEquals(WeatherKind.PartlyCloudy, weatherKind("多雲時晴"))
+        assertEquals(WeatherKind.Cloudy, weatherKind("多雲"))
+        assertEquals(WeatherKind.Cloudy, weatherKind("陰"))
+        assertEquals(WeatherKind.Rain, weatherKind("陰短暫雨"))
+        assertEquals(WeatherKind.Rain, weatherKind("多雲午後短暫雷陣雨"))
+        assertNull(weatherKind(null))
+        assertNull(weatherKind(" "))
+    }
+
+    @Test
+    fun uvIndexIsNamedByCwaLevel() {
+        assertEquals("低量級", uvLevel(2.0))
+        assertEquals("中量級", uvLevel(3.0))
+        assertEquals("高量級", uvLevel(6.0))
+        assertEquals("過量級", uvLevel(8.0))
+        assertEquals("危險級", uvLevel(11.0))
+    }
+
+    @Test
+    fun windArrowPointsWhereTheWindGoes() {
+        assertEquals(225f, windArrowBearing(3.0, 45.0)!!, 0f) // from the northeast, towards the southwest
+        assertEquals(180f, windArrowBearing(3.0, 360.0)!!, 0f)
+        assertNull(windArrowBearing(0.0, 45.0))
+        assertNull(windArrowBearing(3.0, 990.0))
+        assertNull(windArrowBearing(null, 45.0))
+    }
+
+    @Test
+    fun daysAreNamedFromToday() {
+        val today = LocalDate.of(2026, 12, 1) // a Tuesday
+        assertEquals("今天", dayName(today, today))
+        assertEquals("明天", dayName(today.plusDays(1), today))
+        assertEquals("週四", dayName(today.plusDays(2), today))
+        assertEquals("週日", dayName(today.plusDays(5), today))
     }
 }
