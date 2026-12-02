@@ -1,8 +1,6 @@
 package tw.personal.cwaweather.ui
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.LocalOverscrollFactory
-import androidx.compose.foundation.rememberPlatformOverscrollFactory
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,7 +29,6 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -83,79 +80,42 @@ internal fun PlacePickerSheet(
         loadTowns(selected).onSuccess { towns = it }.onFailure { failed = true }
     }
 
-    // Flicking the list up at the sheet's top edge stretched the whole sheet, which shook the title
-    // and search box. The sheet gets no stretch; the list inside keeps the platform's own.
-    val listOverscroll = rememberPlatformOverscrollFactory()
-    CompositionLocalProvider(LocalOverscrollFactory provides null) {
-        ModalBottomSheet(
-            onDismissRequest = onDismiss,
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = MaterialTheme.colorScheme.surface,
-        ) {
-            CompositionLocalProvider(LocalOverscrollFactory provides listOverscroll) {
-                PickerContent(
-                    county = county,
-                    onCounty = { county = it },
-                    query = query,
-                    onQuery = { query = it },
-                    towns = towns,
-                    failed = failed,
-                    onRetry = { attempt++ },
-                    current = current,
-                    favorites = favorites,
-                    onUseDeviceLocation = onUseDeviceLocation,
-                    onSelect = onSelect,
-                    onRemoveFavorite = onRemoveFavorite,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun PickerContent(
-    county: String?,
-    onCounty: (String?) -> Unit,
-    query: String,
-    onQuery: (String) -> Unit,
-    towns: List<String>?,
-    failed: Boolean,
-    onRetry: () -> Unit,
-    current: Place?,
-    favorites: List<Place>,
-    onUseDeviceLocation: () -> Unit,
-    onSelect: (Place) -> Unit,
-    onRemoveFavorite: (Place) -> Unit,
-) {
-    run {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        // A fast flick on the lists was handed on to the sheet's own drag, which moved the whole sheet
+        // up and down. The sheet no longer drags: it closes with the X, the back key or a tap outside.
+        sheetGesturesEnabled = false,
+        dragHandle = null,
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.92f)) {
             val selected = county
-            if (selected == null) {
+            Row(
+                Modifier.padding(start = if (selected == null) 24.dp else 8.dp, end = 8.dp, top = 12.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (selected != null) {
+                    IconButton(onClick = { county = null }) { Icon(AppIcons.Back, contentDescription = "返回縣市") }
+                }
                 Text(
-                    "選擇地點",
-                    modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 16.dp).semantics { heading() },
+                    selected ?: "選擇地點",
+                    modifier = Modifier.weight(1f).semantics { heading() },
                     style = MaterialTheme.typography.headlineSmall,
                 )
-            } else {
-                Row(
-                    Modifier.padding(start = 8.dp, end = 24.dp, bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconButton(onClick = { onCounty(null) }) { Icon(AppIcons.Back, contentDescription = "返回縣市") }
-                    Text(
-                        selected,
-                        modifier = Modifier.weight(1f).semantics { heading() },
-                        style = MaterialTheme.typography.headlineSmall,
-                    )
+                if (selected != null) {
                     towns?.let {
                         Text("${it.size} 個鄉鎮市區", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(AppIcons.Close, contentDescription = "關閉", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
 
             TextField(
                 value = query,
-                onValueChange = onQuery,
+                onValueChange = { query = it },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                 placeholder = { Text(if (selected == null) "搜尋縣市" else "搜尋鄉鎮市區") },
                 leadingIcon = { Icon(AppIcons.Search, contentDescription = null) },
@@ -197,7 +157,7 @@ private fun PickerContent(
                         if (shown.isNotEmpty()) {
                             item(key = region) {
                                 GroupLabel(region)
-                                ChoiceGrid(shown, selected = current?.county) { onCounty(it) }
+                                ChoiceGrid(shown, selected = current?.county) { county = it }
                             }
                         }
                     }
@@ -206,7 +166,7 @@ private fun PickerContent(
                         failed -> item {
                             Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text("鄉鎮清單讀取失敗，請確認網路與授權碼。", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                TextButton(onClick = onRetry) { Text("重試") }
+                                TextButton(onClick = { attempt++ }) { Text("重試") }
                             }
                         }
                         towns == null -> item {
