@@ -7,3 +7,6 @@ build/
 *.aab
 *.jks
 *.keystore
+# The debug keystore is shared on purpose: every build, on CI or locally, signs with it,
+# so a newer debug APK installs over an older one. It protects nothing.
+!app/debug.keystore
