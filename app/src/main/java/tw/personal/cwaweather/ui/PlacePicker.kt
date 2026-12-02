@@ -83,30 +83,33 @@ internal fun PlacePickerSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        // A fast flick on the lists was handed on to the sheet's own drag, which moved the whole sheet
+        // up and down. The sheet no longer drags: it closes with the X, the back key or a tap outside.
+        sheetGesturesEnabled = false,
+        dragHandle = null,
         containerColor = MaterialTheme.colorScheme.surface,
     ) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.92f)) {
             val selected = county
-            if (selected == null) {
+            Row(
+                Modifier.padding(start = if (selected == null) 24.dp else 8.dp, end = 8.dp, top = 12.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (selected != null) {
+                    IconButton(onClick = { county = null }) { Icon(AppIcons.Back, contentDescription = "返回縣市") }
+                }
                 Text(
-                    "選擇地點",
-                    modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 16.dp).semantics { heading() },
+                    selected ?: "選擇地點",
+                    modifier = Modifier.weight(1f).semantics { heading() },
                     style = MaterialTheme.typography.headlineSmall,
                 )
-            } else {
-                Row(
-                    Modifier.padding(start = 8.dp, end = 24.dp, bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconButton(onClick = { county = null }) { Icon(AppIcons.Back, contentDescription = "返回縣市") }
-                    Text(
-                        selected,
-                        modifier = Modifier.weight(1f).semantics { heading() },
-                        style = MaterialTheme.typography.headlineSmall,
-                    )
+                if (selected != null) {
                     towns?.let {
                         Text("${it.size} 個鄉鎮市區", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(AppIcons.Close, contentDescription = "關閉", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
 
