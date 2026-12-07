@@ -14,11 +14,13 @@ import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import retrofit2.HttpException
+import tw.personal.cwaweather.background.WeatherCheckWorker
 import tw.personal.cwaweather.data.CredentialStore
 import tw.personal.cwaweather.data.FusedLocationProvider
 import tw.personal.cwaweather.data.KeyStorageException
 import tw.personal.cwaweather.data.LocationProvider
 import tw.personal.cwaweather.data.LocationUnavailableException
+import tw.personal.cwaweather.data.NotificationSettings
 import tw.personal.cwaweather.data.OutsideTaiwanException
 import tw.personal.cwaweather.data.Place
 import tw.personal.cwaweather.data.PlaceStore
@@ -40,6 +42,12 @@ data class WeatherUiState(
     val showPicker: Boolean = false,
     /** The activity owes a first load: on a new ViewModel, and again after a newly saved key. */
     val startPending: Boolean = true,
+    val alertNotifications: Boolean = false,
+    /** The weakest intensity in the county that is notified, or null for no earthquake notifications. */
+    val quakeThreshold: String? = null,
+    val showNotificationSettings: Boolean = false,
+    /** The place background checks are for: the one the app last showed. */
+    val lastShown: Place? = null,
 )
 
 class WeatherViewModel(
@@ -47,9 +55,19 @@ class WeatherViewModel(
     private val repository: WeatherSource,
     private val places: PlaceStore,
     private val locationProvider: LocationProvider,
+    private val notifications: NotificationSettings,
+    /** Starts the background check when anything is to be notified, and stops it when nothing is. */
+    private val scheduleChecks: (enabled: Boolean) -> Unit,
+    private val clock: () -> Long = System::currentTimeMillis,
 ) : ViewModel() {
     private val state = MutableStateFlow(
-        WeatherUiState(favorites = places.favorites, hasApiKey = credentials.apiKey.isNotBlank()),
+        WeatherUiState(
+            favorites = places.favorites,
+            hasApiKey = credentials.apiKey.isNotBlank(),
+            alertNotifications = notifications.alertsEnabled,
+            quakeThreshold = notifications.quakeThreshold,
+            lastShown = places.lastShown,
+        ),
     )
     private var loadJob: Job? = null
 
@@ -84,6 +102,16 @@ class WeatherViewModel(
     fun clearKeyError() = state.update { it.copy(keyError = null) }
 
     fun setShowPicker(show: Boolean) = state.update { it.copy(showPicker = show) }
+
+    fun setShowNotificationSettings(show: Boolean) = state.update { it.copy(showNotificationSettings = show) }
+
+    /** Callers must already hold the notification permission when turning anything on. */
+    fun setNotifications(alerts: Boolean, quakeThreshold: String?) {
+        notifications.alertsEnabled = alerts
+        notifications.setQuakeThreshold(quakeThreshold, clock())
+        state.update { it.copy(alertNotifications = alerts, quakeThreshold = quakeThreshold) }
+        scheduleChecks(notifications.anyEnabled)
+    }
 
     /**
      * Saves the key only after CWA accepts it. The check outlives a recreated activity, and its
@@ -203,7 +231,10 @@ class WeatherViewModel(
         loadJob = viewModelScope.launch {
             try {
                 val snapshot = load()
-                state.update { it.copy(loading = false, place = snapshot.place, snapshot = snapshot) }
+                places.lastShown = snapshot.place
+                state.update {
+                    it.copy(loading = false, place = snapshot.place, snapshot = snapshot, lastShown = snapshot.place)
+                }
                 lastLoaded = state.value
             } catch (e: CancellationException) {
                 throw e
@@ -247,6 +278,8 @@ class WeatherViewModel(
                     repository = WeatherRepository.create(application, credentials),
                     places = PlaceStore(application),
                     locationProvider = FusedLocationProvider(application),
+                    notifications = NotificationSettings(application),
+                    scheduleChecks = { enabled -> WeatherCheckWorker.schedule(application, enabled) },
                 )
             }
         }

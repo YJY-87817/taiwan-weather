@@ -50,4 +50,15 @@ class PlaceStoreTest {
         prefs.edit().putString("favorites", "臺北市|中正區\nbroken\n高雄市|左營區|extra").apply()
         assertEquals(listOf(taipei), PlaceStore(prefs).favorites)
     }
+
+    @Test
+    fun lastShownPlaceIsKeptApartFromTheChosenOne() {
+        val store = PlaceStore(prefs)
+        store.selected = taipei
+        store.lastShown = kaohsiung
+        store.selected = null
+
+        assertEquals(kaohsiung, PlaceStore(prefs).lastShown)
+        assertNull(PlaceStore(prefs).selected)
+    }
 }

@@ -105,6 +105,8 @@ fun WeatherScreen(
     onSaveApiKey: (String) -> Unit,
     onKeyEdited: () -> Unit,
     loadTowns: suspend (String) -> Result<List<String>>,
+    onShowNotificationSettings: (Boolean) -> Unit,
+    onChangeNotifications: (alerts: Boolean, quakeThreshold: String?) -> Unit,
 ) {
     // The first run has no key, so the whole screen explains how to get one.
     if (!state.hasApiKey) {
@@ -219,6 +221,7 @@ fun WeatherScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    TextButton(onClick = { onShowNotificationSettings(true) }) { Text("通知設定") }
                     TextButton(onClick = { onAskForKey(true) }) { Text("授權碼設定") }
                 }
             }
@@ -232,6 +235,16 @@ fun WeatherScreen(
             onSave = onSaveApiKey,
             onEdited = onKeyEdited,
             onDismiss = { onAskForKey(false) },
+        )
+    }
+
+    if (state.showNotificationSettings) {
+        NotificationSettingsDialog(
+            alerts = state.alertNotifications,
+            quakeThreshold = state.quakeThreshold,
+            place = state.lastShown,
+            onChange = onChangeNotifications,
+            onDismiss = { onShowNotificationSettings(false) },
         )
     }
 

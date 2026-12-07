@@ -19,7 +19,7 @@ class WeatherRepository(
     private val rainGauges: RainGaugeStore,
     private val now: () -> OffsetDateTime = OffsetDateTime::now,
     private val clock: () -> Long = System::currentTimeMillis,
-) : WeatherSource {
+) : WeatherSource, WarningSource {
     override suspend fun verifyKey(candidate: String) = verify(candidate)
 
     override suspend fun loadForPlace(place: Place, refresh: Boolean): WeatherSnapshot =
@@ -36,6 +36,14 @@ class WeatherRepository(
             val (place, current) = resolveByCoordinates(latitude, longitude, load)
             snapshot(place, load, device = Coordinates(latitude, longitude)) { current }
         }
+
+    override suspend fun alerts(county: String): List<WeatherAlert> = withContext(Dispatchers.IO) {
+        alertsFor(county, Load(refresh = false))
+    }
+
+    override suspend fun earthquakes(county: String): List<Earthquake> = withContext(Dispatchers.IO) {
+        earthquakesIn(county, Load(refresh = false))
+    }
 
     override suspend fun towns(county: String): List<String> = withContext(Dispatchers.IO) {
         val dataset = Counties.threeDayDataset(county) ?: return@withContext emptyList()
@@ -84,7 +92,7 @@ class WeatherRepository(
             val week = async { attempt { daily(place, load) } }
             val alerts = async { alerts(place.county, load) }
             val sun = async { optional { sunTimes(place.county, load) } }
-            val earthquakes = async { optional { earthquakes(place.county, load) } }
+            val earthquakes = async { optional { earthquakesIn(place.county, load).take(EARTHQUAKES_SHOWN) } }
             // Waits for the observation, since it reads the same station's gauge where it can.
             val rainfall = async {
                 observation.await().getOrNull()?.let { current ->
@@ -190,14 +198,14 @@ class WeatherRepository(
     }
 
     /** A failure here returns null so the forecast can still be shown. */
-    private suspend fun alerts(county: String, load: Load): List<WeatherAlert>? = optional {
-        parseAlerts(
-            byCounty = load.fetch("W-C0033-001"),
-            details = load.fetch("W-C0033-002"),
-            county = county,
-            now = now(),
-        )
-    }
+    private suspend fun alerts(county: String, load: Load): List<WeatherAlert>? = optional { alertsFor(county, load) }
+
+    private suspend fun alertsFor(county: String, load: Load): List<WeatherAlert> = parseAlerts(
+        byCounty = load.fetch("W-C0033-001"),
+        details = load.fetch("W-C0033-002"),
+        county = county,
+        now = now(),
+    )
 
     /** For the extras around the weather, whose failure must not hide the weather itself. */
     private suspend fun <T> optional(load: suspend () -> T?): T? = try {
@@ -220,18 +228,17 @@ class WeatherRepository(
     }
 
     /**
-     * The latest reports that shook the county, from both the numbered (significant) and the
-     * local earthquake lists. Both lists are needed to know which reports are the latest, so
+     * The reports that shook the county, newest first, from both the numbered (significant) and
+     * the local earthquake lists. Both lists are needed to know which reports are the latest, so
      * either one failing counts as a failure.
      */
-    private suspend fun earthquakes(county: String, load: Load): List<Earthquake> = coroutineScope {
+    private suspend fun earthquakesIn(county: String, load: Load): List<Earthquake> = coroutineScope {
         val lists = EARTHQUAKE_DATASETS.map { dataset ->
             async { parseEarthquakes(load.fetch(dataset, freshMillis = EARTHQUAKES_FRESH_MILLIS)) }
         }
         lists.flatMap { it.await() }
             .filter { it.intensityIn(county) != null }
             .sortedByDescending { it.time }
-            .take(EARTHQUAKES_SHOWN)
     }
 
     /**

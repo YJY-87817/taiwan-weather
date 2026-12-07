@@ -26,6 +26,7 @@ import tw.personal.cwaweather.data.FakeCipher
 import tw.personal.cwaweather.data.FakeSharedPreferences
 import tw.personal.cwaweather.data.LocationProvider
 import tw.personal.cwaweather.data.LocationUnavailableException
+import tw.personal.cwaweather.data.NotificationSettings
 import tw.personal.cwaweather.data.OutsideTaiwanException
 import tw.personal.cwaweather.data.Place
 import tw.personal.cwaweather.data.PlaceStore
@@ -73,7 +74,18 @@ class WeatherViewModelTest {
     private val places = PlaceStore(placePrefs)
     private var location: suspend () -> Coordinates = { Coordinates(25.04, 121.52) }
 
-    private fun viewModel() = WeatherViewModel(credentials, source, places, LocationProvider { location() })
+    private val notifications = NotificationSettings(FakeSharedPreferences())
+    private val scheduled = mutableListOf<Boolean>()
+
+    private fun viewModel() = WeatherViewModel(
+        credentials,
+        source,
+        places,
+        LocationProvider { location() },
+        notifications,
+        scheduleChecks = { scheduled += it },
+        clock = { 1_000L },
+    )
 
     @Before
     fun setUp() = Dispatchers.setMain(UnconfinedTestDispatcher())
@@ -399,7 +411,7 @@ class WeatherViewModelTest {
         CredentialStore(credentialPrefs, cipher).save("KEY")
         cipher.decryptFails = true
         val credentials = CredentialStore(credentialPrefs, cipher)
-        val viewModel = WeatherViewModel(credentials, source, places, LocationProvider { location() })
+        val viewModel = WeatherViewModel(credentials, source, places, LocationProvider { location() }, notifications, { })
 
         assertFalse(viewModel.hasApiKey())
         viewModel.askForMissingKey()
@@ -506,5 +518,51 @@ class WeatherViewModelTest {
         viewModel.showMessage("需要授權碼")
         assertEquals("需要授權碼", viewModel.uiState.value.message)
         assertFalse(viewModel.uiState.value.loading)
+    }
+
+    @Test
+    fun notificationChoicesAreSavedAndStartOrStopTheChecks() {
+        val viewModel = viewModel()
+        viewModel.setNotifications(alerts = true, quakeThreshold = null)
+        viewModel.setNotifications(alerts = true, quakeThreshold = "4級")
+        viewModel.setNotifications(alerts = false, quakeThreshold = null)
+
+        assertEquals(listOf(true, true, false), scheduled)
+        assertFalse(notifications.alertsEnabled)
+        assertNull(notifications.quakeThreshold)
+        assertFalse(viewModel.uiState.value.alertNotifications)
+    }
+
+    @Test
+    fun savedNotificationChoicesAreShownAtStart() {
+        notifications.alertsEnabled = true
+        notifications.setQuakeThreshold("3級", 0)
+        val state = viewModel().uiState.value
+
+        assertTrue(state.alertNotifications)
+        assertEquals("3級", state.quakeThreshold)
+    }
+
+    @Test
+    fun theLastShownPlaceIsKeptForBackgroundChecksEvenFromTheDeviceLocation() {
+        source.forPlace = { snapshot(it) }
+        source.atCoordinates = { _, _ -> snapshot(kaohsiung) }
+        val viewModel = viewModel()
+        viewModel.selectPlace(taipei)
+        assertEquals(taipei, places.lastShown)
+
+        viewModel.loadDeviceLocation()
+        assertEquals(kaohsiung, places.lastShown)
+        assertEquals(kaohsiung, viewModel.uiState.value.lastShown)
+    }
+
+    @Test
+    fun aFailedLoadDoesNotChangeTheLastShownPlace() {
+        source.forPlace = { if (it == taipei) snapshot(it) else throw IOException("down") }
+        val viewModel = viewModel()
+        viewModel.selectPlace(taipei)
+        viewModel.selectPlace(kaohsiung)
+
+        assertEquals(taipei, places.lastShown)
     }
 }

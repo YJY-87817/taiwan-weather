@@ -23,3 +23,12 @@ fun interface LocationProvider {
     /** Callers must already hold ACCESS_COARSE_LOCATION. Throws [LocationUnavailableException] if none is known. */
     suspend fun current(): Coordinates
 }
+
+/** What background checks need: only the warnings, without the rest of the weather. */
+interface WarningSource {
+    /** The county's alerts that have not ended. */
+    suspend fun alerts(county: String): List<WeatherAlert>
+
+    /** The reports that shook the county, newest first. */
+    suspend fun earthquakes(county: String): List<Earthquake>
+}

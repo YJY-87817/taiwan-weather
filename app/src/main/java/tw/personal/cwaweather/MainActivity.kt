@@ -2,6 +2,7 @@ package tw.personal.cwaweather
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -19,6 +20,8 @@ import androidx.core.content.edit
 import androidx.core.graphics.drawable.toDrawable
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import tw.personal.cwaweather.background.WeatherCheckWorker
+import tw.personal.cwaweather.data.NotificationSettings
 import tw.personal.cwaweather.ui.TaiwanWeatherTheme
 import tw.personal.cwaweather.ui.WeatherScreen
 import tw.personal.cwaweather.ui.windowBackground
@@ -35,8 +38,24 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+    /** The notification choice waiting on the permission prompt. */
+    private var pendingNotifications: Pair<Boolean, String?>? = null
+    private val notificationPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            val (alerts, threshold) = pendingNotifications ?: return@registerForActivityResult
+            pendingNotifications = null
+            if (granted) {
+                viewModel.setNotifications(alerts, threshold)
+            } else {
+                viewModel.setShowNotificationSettings(false)
+                viewModel.showMessage("沒有通知權限，所以沒有開啟通知；之後要用，可以到系統設定開啟這個 App 的通知權限。")
+            }
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Puts the check back after an update or a cleared app cache, which can drop scheduled work.
+        WeatherCheckWorker.schedule(this, NotificationSettings(this).anyEnabled)
         val settings = getSharedPreferences("settings", MODE_PRIVATE)
         applyTheme(settings.getBoolean(KEY_DARK_THEME, false))
 
@@ -66,6 +85,8 @@ class MainActivity : ComponentActivity() {
                     onSaveApiKey = viewModel::saveApiKey,
                     onKeyEdited = viewModel::clearKeyError,
                     loadTowns = viewModel::towns,
+                    onShowNotificationSettings = viewModel::setShowNotificationSettings,
+                    onChangeNotifications = ::changeNotifications,
                 )
             }
         }
@@ -89,6 +110,19 @@ class MainActivity : ComponentActivity() {
         }
         val saved = viewModel.savedPlace()
         if (saved != null) viewModel.selectPlace(saved) else requestDeviceLocation()
+    }
+
+    /** Turning anything on asks for the notification permission first where Android requires it. */
+    private fun changeNotifications(alerts: Boolean, quakeThreshold: String?) {
+        val turningOn = alerts || quakeThreshold != null
+        if (turningOn && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingNotifications = alerts to quakeThreshold
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            return
+        }
+        viewModel.setNotifications(alerts, quakeThreshold)
     }
 
     private fun requestDeviceLocation() {
