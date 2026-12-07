@@ -80,6 +80,8 @@ class WeatherRepository(
             val observation = async { attempt { current(townCoordinates) } }
             val week = async { attempt { daily(place, load) } }
             val alerts = async { alerts(place.county, load) }
+            val sun = async { optional { sunTimes(place.county, load) } }
+            val earthquakes = async { optional { earthquakes(place.county, load) } }
 
             val currentResult = observation.await()
             val hourlyResult = threeDay.await().map { root ->
@@ -97,6 +99,8 @@ class WeatherRepository(
                 alerts = alerts.await(),
                 offlineSince = load.tracker.offlineSince,
                 currentUnavailable = currentResult.isFailure,
+                sun = sun.await(),
+                earthquakes = earthquakes.await(),
             )
         }
 
@@ -176,17 +180,48 @@ class WeatherRepository(
     }
 
     /** A failure here returns null so the forecast can still be shown. */
-    private suspend fun alerts(county: String, load: Load): List<WeatherAlert>? = try {
+    private suspend fun alerts(county: String, load: Load): List<WeatherAlert>? = optional {
         parseAlerts(
             byCounty = load.fetch("W-C0033-001"),
             details = load.fetch("W-C0033-002"),
             county = county,
             now = now(),
         )
+    }
+
+    /** For the extras around the weather, whose failure must not hide the weather itself. */
+    private suspend fun <T> optional(load: suspend () -> T?): T? = try {
+        load()
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
         null
+    }
+
+    private suspend fun sunTimes(county: String, load: Load): SunTimes? {
+        val today = now().inTaiwan().toLocalDate()
+        // The times for a day never change, so a copy saved earlier that day is as good as a new one.
+        val root = load.fetch(
+            SUN_DATASET,
+            mapOf("CountyName" to county, "Date" to today.toString()),
+            freshMillis = CachedSource.DEFAULT_MAX_AGE_MILLIS,
+        )
+        return parseSunTimes(root, county, today)
+    }
+
+    /**
+     * The latest reports that shook the county, from both the numbered (significant) and the
+     * local earthquake lists. Both lists are needed to know which reports are the latest, so
+     * either one failing counts as a failure.
+     */
+    private suspend fun earthquakes(county: String, load: Load): List<Earthquake> = coroutineScope {
+        val lists = EARTHQUAKE_DATASETS.map { dataset ->
+            async { parseEarthquakes(load.fetch(dataset, freshMillis = EARTHQUAKES_FRESH_MILLIS)) }
+        }
+        lists.flatMap { it.await() }
+            .filter { it.intensityIn(county) != null }
+            .sortedByDescending { it.time }
+            .take(EARTHQUAKES_SHOWN)
     }
 
     private fun Station.inTown(place: Place) = county == place.county && town == place.town
@@ -199,6 +234,16 @@ class WeatherRepository(
         // so they are shared between places for a little longer than the forecasts.
         private const val STATIONS_FRESH_MILLIS = 2L * 60 * 1000
         private const val TOWN_LIST_FRESH_MILLIS = CachedSource.DEFAULT_MAX_AGE_MILLIS
+
+        private const val SUN_DATASET = "A-B0062-001"
+
+        /** Significant (numbered) and local earthquake reports. Neither can be filtered by county. */
+        private val EARTHQUAKE_DATASETS = listOf("E-A0015-001", "E-A0016-001")
+
+        // The lists cover the whole country and are shared between places. A report comes out
+        // minutes after the earthquake, so a few minutes' reuse hides nothing urgent.
+        private const val EARTHQUAKES_FRESH_MILLIS = 5L * 60 * 1000
+        private const val EARTHQUAKES_SHOWN = 3
 
         fun create(context: Context, credentials: CredentialStore) = WeatherRepository(
             source = CachedSource(CwaApi.create { credentials.apiKey }, File(context.filesDir, "api-cache")),

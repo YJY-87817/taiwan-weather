@@ -57,6 +57,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -74,11 +75,14 @@ import kotlin.math.roundToInt
 import tw.personal.cwaweather.WeatherUiState
 import tw.personal.cwaweather.data.CurrentWeather
 import tw.personal.cwaweather.data.DailyForecast
+import tw.personal.cwaweather.data.Earthquake
 import tw.personal.cwaweather.data.HourlyForecast
 import tw.personal.cwaweather.data.Place
+import tw.personal.cwaweather.data.SunTimes
 import tw.personal.cwaweather.data.TAIWAN_OFFSET
 import tw.personal.cwaweather.data.WeatherAlert
 import tw.personal.cwaweather.data.inTaiwan
+import tw.personal.cwaweather.data.intensityRank
 
 internal val observedFormat: DateTimeFormatter = DateTimeFormatter.ofPattern("M/d HH:mm")
 private val timeOnlyFormat = DateTimeFormatter.ofPattern("HH:mm")
@@ -189,6 +193,7 @@ fun WeatherScreen(
                     }
                     else -> item { SectionNotice("目前天氣", "附近沒有可用的測站觀測資料") }
                 }
+                snapshot.sun?.let { sun -> item { SunLine(sun, snapshot.place.county) } }
                 when {
                     hourly == null -> item {
                         SectionNotice("未來 3 天", "預報暫時無法取得", failed = true, onRetry = onRefresh)
@@ -203,6 +208,7 @@ fun WeatherScreen(
                     daily.isEmpty() -> item { SectionNotice("未來 1 週", "這個地點目前沒有預報資料") }
                     else -> item { DailySection(daily) }
                 }
+                item { EarthquakeSection(snapshot.earthquakes, snapshot.place.county, onRetry = onRefresh) }
             }
             item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -815,5 +821,116 @@ private fun RangeBar(low: Double?, high: Double?, bottom: Double, top: Double, m
             size = androidx.compose.ui.geometry.Size((end - start).coerceAtLeast(size.height), size.height),
             cornerRadius = radius,
         )
+    }
+}
+
+/** The county's times, labelled as such, since a town at the county's far edge can differ by minutes. */
+@Composable
+private fun SunLine(sun: SunTimes, county: String) {
+    Row(
+        Modifier.padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(AppIcons.Sun, contentDescription = null, tint = LocalWeatherColors.current.warm, modifier = Modifier.size(16.dp))
+        Text(
+            "${sunText(sun)}（$county）",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+private const val EARTHQUAKE_TITLE = "最近有感地震"
+
+/** Reports that shook the county, newest first; one at a time opens to show the rest of the report. */
+@Composable
+private fun EarthquakeSection(quakes: List<Earthquake>?, county: String, onRetry: () -> Unit) {
+    when {
+        quakes == null -> SectionNotice(EARTHQUAKE_TITLE, "地震資料暫時無法取得", failed = true, onRetry = onRetry)
+        quakes.isEmpty() -> SectionNotice(EARTHQUAKE_TITLE, "${county}近期沒有有感地震")
+        else -> {
+            var open by rememberSaveable { mutableStateOf<String?>(null) }
+            SectionCard(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 8.dp)) {
+                SectionTitle(EARTHQUAKE_TITLE)
+                // Reports come out minutes after the shaking, so nobody should wait on this for a warning.
+                Text(
+                    "地震發生後發布的報告，不是地震速報",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Column {
+                    quakes.forEachIndexed { index, quake ->
+                        if (index > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(LocalWeatherColors.current.track))
+                        val key = quake.time.toString()
+                        EarthquakeRow(
+                            quake,
+                            county,
+                            expanded = open == key,
+                            onClick = { open = if (open == key) null else key },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EarthquakeRow(quake: Earthquake, county: String, expanded: Boolean, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val intensity = quake.intensityIn(county)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClickLabel = if (expanded) "收合報告" else "展開報告", onClick = onClick)
+            .padding(vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text(quake.area, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    listOfNotNull(
+                        quake.time.inTaiwan().format(observedFormat),
+                        quake.magnitude?.let { "規模 %.1f".format(it) },
+                    ).joinToString("・"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+            if (intensity != null) {
+                StatusChip(
+                    "$county $intensity",
+                    // Intensity 4 and above can topple things and is worth setting apart.
+                    if (intensityRank(intensity) >= 4) LocalWeatherColors.current.alertChip else colors.surfaceContainerHighest,
+                )
+            }
+            Icon(
+                if (expanded) AppIcons.ExpandLess else AppIcons.ExpandMore,
+                contentDescription = null,
+                tint = colors.onSurfaceVariant,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        if (expanded) EarthquakeDetail(quake)
+    }
+}
+
+@Composable
+private fun EarthquakeDetail(quake: Earthquake) {
+    val uriHandler = LocalUriHandler.current
+    val body = MaterialTheme.typography.bodyMedium
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (quake.epicenter.isNotEmpty()) Text("震央：${quake.epicenter}", style = body)
+        earthquakeSizeText(quake).takeIf { it.isNotEmpty() }?.let { Text(it, style = body) }
+        if (quake.intensities.isNotEmpty()) Text("各地最大震度：${intensitiesText(quake)}", style = body)
+        quake.reportUrl?.let { url ->
+            TextButton(
+                // A phone without a browser cannot open it, which must not crash the app.
+                onClick = { runCatching { uriHandler.openUri(url) } },
+                contentPadding = PaddingValues(horizontal = 0.dp),
+            ) { Text("在氣象署網站查看報告") }
+        }
     }
 }

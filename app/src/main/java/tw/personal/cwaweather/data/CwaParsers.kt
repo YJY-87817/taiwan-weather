@@ -1,6 +1,8 @@
 package tw.personal.cwaweather.data
 
+import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.OffsetDateTime
 import java.time.format.DateTimeFormatter
 import kotlinx.serialization.json.JsonArray
@@ -201,3 +203,49 @@ fun parseDaily(root: JsonObject, town: String, now: OffsetDateTime): List<DailyF
         )
     }
 }
+
+/** The county's sunrise and sunset on [date], or null if the response has neither. */
+fun parseSunTimes(root: JsonObject, county: String, date: LocalDate): SunTimes? {
+    val day = root.obj("records").obj("locations").list("location")
+        .firstOrNull { it.text("CountyName") == county }
+        .list("time")
+        .firstOrNull { it.text("Date") == date.toString() }
+    fun clock(key: String) = day.text(key)?.let { runCatching { LocalTime.parse(it.trim()) }.getOrNull() }
+    val times = SunTimes(sunrise = clock("SunRiseTime"), sunset = clock("SunSetTime"))
+    return times.takeUnless { it.sunrise == null && it.sunset == null }
+}
+
+/** CWA's intensity scale, weakest first. */
+private val intensityScale = listOf("0級", "1級", "2級", "3級", "4級", "5弱", "5強", "6弱", "6強", "7級")
+
+internal fun intensityRank(intensity: String): Int = intensityScale.indexOf(intensity.trim())
+
+/** Reports from either earthquake dataset, in the order given. */
+fun parseEarthquakes(root: JsonObject): List<Earthquake> =
+    root.obj("records").list("Earthquake").mapNotNull { report ->
+        val info = report.obj("EarthquakeInfo")
+        val time = parseTime(info.text("OriginTime")) ?: return@mapNotNull null
+        // CWA pads the distance with double spaces: 「宜蘭縣政府南南東方  38.8  公里 (位於臺灣東部海域)」.
+        val epicenter = info.obj("Epicenter").text("Location")?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
+        val area = Regex("位於\\s*([^)）]+)").find(epicenter)?.groupValues?.get(1)?.trim() ?: epicenter
+        // Each county has its own entry; entries such as 「最大震度2級地區」 sum several up and are skipped.
+        val intensities = report.obj("Intensity").list("ShakingArea")
+            .filterNot { it.text("AreaDesc").orEmpty().startsWith("最大震度") }
+            .mapNotNull { entry ->
+                val county = entry.text("CountyName")?.takeUnless { "、" in it } ?: return@mapNotNull null
+                val intensity = entry.text("AreaIntensity") ?: return@mapNotNull null
+                CountyIntensity(county, intensity)
+            }
+            .groupBy { it.county }
+            .map { (_, entries) -> entries.maxBy { intensityRank(it.intensity) } }
+            .sortedByDescending { intensityRank(it.intensity) }
+        Earthquake(
+            time = time,
+            area = area,
+            epicenter = epicenter.replace(" (", "（").replace(")", "）"),
+            magnitude = info.obj("EarthquakeMagnitude").number("MagnitudeValue"),
+            depthKm = info.number("FocalDepth"),
+            intensities = intensities,
+            reportUrl = report.text("Web")?.takeIf { it.startsWith("https://") },
+        )
+    }

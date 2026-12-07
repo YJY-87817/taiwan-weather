@@ -2,6 +2,7 @@ package tw.personal.cwaweather.data
 
 import java.io.IOException
 import java.nio.file.Files
+import java.time.LocalTime
 import java.time.OffsetDateTime
 import java.util.Collections
 import kotlinx.coroutines.runBlocking
@@ -72,6 +73,9 @@ class WeatherRepositoryTest {
             call.dataset == "O-A0001-001" -> all
             call.dataset == "W-C0033-001" -> fixture("alerts_by_county.json")
             call.dataset == "W-C0033-002" -> fixture("alerts_detail.json")
+            call.dataset == "A-B0062-001" -> fixture("sunrise.json")
+            call.dataset == "E-A0015-001" -> fixture("earthquakes_significant.json")
+            call.dataset == "E-A0016-001" -> fixture("earthquakes_local.json")
             call.dataset in threeDayDatasets -> fixture("hourly.json")
             else -> fixture("daily.json")
         }
@@ -104,6 +108,61 @@ class WeatherRepositoryTest {
         assertTrue(snapshot.daily!!.isNotEmpty())
         assertEquals(emptyList<WeatherAlert>(), snapshot.alerts)
         assertNull(snapshot.offlineSince)
+    }
+
+    @Test
+    fun sunTimesAreForTheCountyOnTheTaiwanDate() = runBlocking {
+        // The fixture is 臺北市 on 2026-12-07, so the test's clock is set to that day.
+        val api = api()
+        val repository = WeatherRepository(
+            source = CachedSource(api, Files.createTempDirectory("api-cache").toFile()),
+            verify = {},
+            townPositions = TownPositionStore(FakeSharedPreferences()),
+            // Still 12-06 in UTC, but already 12-07 in Taiwan.
+            now = { OffsetDateTime.parse("2026-12-06T23:30:00Z") },
+        )
+        val snapshot = repository.loadForPlace(taipei)
+
+        val call = api.calls.single { it.dataset == "A-B0062-001" }
+        assertEquals(mapOf("CountyName" to "臺北市", "Date" to "2026-12-07"), call.query)
+        assertEquals(LocalTime.of(6, 26), snapshot.sun?.sunrise)
+        assertEquals(LocalTime.of(17, 4), snapshot.sun?.sunset)
+    }
+
+    @Test
+    fun earthquakesAreTheLatestThreeThatShookTheCountyFromBothLists() = runBlocking {
+        val snapshot = repository(api()).loadForPlace(taipei)
+
+        // 臺北市 felt one numbered and two local earthquakes in the fixtures.
+        assertEquals(
+            listOf(
+                OffsetDateTime.parse("2026-12-02T20:03:37+08:00"),
+                OffsetDateTime.parse("2026-12-02T12:32:19+08:00"),
+                OffsetDateTime.parse("2026-11-30T08:09:04+08:00"),
+            ),
+            checkNotNull(snapshot.earthquakes).map { it.time },
+        )
+        assertEquals(listOf("1級", "2級", "1級"), snapshot.earthquakes!!.map { it.intensityIn("臺北市") })
+    }
+
+    @Test
+    fun aCountyThatFeltNoneHasAnEmptyListNotAFailure() = runBlocking {
+        val api = api(synoptic = stationsJson("連江縣", "南竿鄉", 26.16, 119.95))
+        val snapshot = repository(api).loadForPlace(Place("連江縣", "南竿鄉"))
+
+        assertEquals(emptyList<Earthquake>(), snapshot.earthquakes)
+    }
+
+    @Test
+    fun earthquakeOrSunFailureStillShowsTheWeather() = runBlocking {
+        val api = api(override = failing("E-A0016-001", "A-B0062-001", error = { IOException("down") }))
+        val snapshot = repository(api).loadForPlace(taipei)
+
+        assertNull(snapshot.earthquakes)
+        assertNull(snapshot.sun)
+        assertNotNull(snapshot.current)
+        assertTrue(snapshot.hourly!!.isNotEmpty())
+        assertNotNull(snapshot.alerts)
     }
 
     @Test
@@ -394,7 +453,10 @@ class WeatherRepositoryTest {
         val afterCoordinates = api.calls.size
         repository.loadAtCoordinates(25.0401, 121.5201, refresh = true)
         assertEquals(
-            setOf("O-A0003-001", "O-A0001-001", "F-D0047-061", "F-D0047-063", "W-C0033-001", "W-C0033-002"),
+            setOf(
+                "O-A0003-001", "O-A0001-001", "F-D0047-061", "F-D0047-063", "W-C0033-001", "W-C0033-002",
+                "A-B0062-001", "E-A0015-001", "E-A0016-001",
+            ),
             api.calls.drop(afterCoordinates).map { it.dataset }.toSet(),
         )
 

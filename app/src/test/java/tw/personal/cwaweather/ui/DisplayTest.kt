@@ -1,14 +1,18 @@
 package tw.personal.cwaweather.ui
 
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.OffsetDateTime
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import tw.personal.cwaweather.data.CountyIntensity
+import tw.personal.cwaweather.data.Earthquake
 import tw.personal.cwaweather.data.Place
 import tw.personal.cwaweather.data.Station
+import tw.personal.cwaweather.data.SunTimes
 
 class DisplayTest {
     private fun station(precipitation: Double? = null, trace: Boolean = false) = Station(
@@ -132,5 +136,28 @@ class DisplayTest {
         assertEquals("明天", dayName(today.plusDays(1), today))
         assertEquals("週四", dayName(today.plusDays(2), today))
         assertEquals("週日", dayName(today.plusDays(5), today))
+    }
+
+    @Test
+    fun sunTextLeavesOutAMissingTime() {
+        assertEquals("日出 06:26・日落 17:04", sunText(SunTimes(LocalTime.of(6, 26), LocalTime.of(17, 4))))
+        assertEquals("日落 17:04", sunText(SunTimes(null, LocalTime.of(17, 4))))
+    }
+
+    private fun quake(magnitude: Double?, depth: Double?) = Earthquake(
+        time = OffsetDateTime.parse("2026-12-02T12:32:19+08:00"),
+        area = "臺灣東部海域",
+        epicenter = "",
+        magnitude = magnitude,
+        depthKm = depth,
+        intensities = listOf(CountyIntensity("宜蘭縣", "4級"), CountyIntensity("花蓮縣", "3級")),
+        reportUrl = null,
+    )
+
+    @Test
+    fun earthquakeTextsLeaveOutWhatIsMissing() {
+        assertEquals("規模 4.5・深度 15.9 公里", earthquakeSizeText(quake(4.5, 15.9)))
+        assertEquals("規模 4.5", earthquakeSizeText(quake(4.5, null)))
+        assertEquals("宜蘭縣 4級、花蓮縣 3級", intensitiesText(quake(4.5, 15.9)))
     }
 }

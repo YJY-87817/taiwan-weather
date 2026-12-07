@@ -2,9 +2,12 @@ package tw.personal.cwaweather.ui
 
 import java.time.LocalDate
 import java.time.OffsetDateTime
+import java.time.format.DateTimeFormatter
 import kotlin.math.roundToInt
+import tw.personal.cwaweather.data.Earthquake
 import tw.personal.cwaweather.data.Place
 import tw.personal.cwaweather.data.Station
+import tw.personal.cwaweather.data.SunTimes
 import tw.personal.cwaweather.data.inTaiwan
 
 /** A favorite's chip text: the town, with its county in front when another favorite shares the town's name. */
@@ -70,3 +73,21 @@ internal fun dayName(date: LocalDate, today: LocalDate): String = when (date) {
 /** The indexes where a new Taiwan day begins, so the forecast strip can mark each midnight. */
 internal fun dayBreaks(times: List<OffsetDateTime>): List<Int> =
     times.indices.drop(1).filter { times[it].inTaiwan().toLocalDate() != times[it - 1].inTaiwan().toLocalDate() }
+
+private val clockFormat = DateTimeFormatter.ofPattern("HH:mm")
+
+/** 「日出 06:26・日落 17:04」, leaving out a time CWA did not give. */
+internal fun sunText(sun: SunTimes): String = listOfNotNull(
+    sun.sunrise?.let { "日出 ${it.format(clockFormat)}" },
+    sun.sunset?.let { "日落 ${it.format(clockFormat)}" },
+).joinToString("・")
+
+/** 「規模 4.5・深度 15.9 公里」, leaving out what CWA did not give. */
+internal fun earthquakeSizeText(quake: Earthquake): String = listOfNotNull(
+    quake.magnitude?.let { "規模 %.1f".format(it) },
+    quake.depthKm?.let { "深度 %.1f 公里".format(it) },
+).joinToString("・")
+
+/** 「宜蘭縣 4級、花蓮縣 3級」. */
+internal fun intensitiesText(quake: Earthquake): String =
+    quake.intensities.joinToString("、") { "${it.county} ${it.intensity}" }

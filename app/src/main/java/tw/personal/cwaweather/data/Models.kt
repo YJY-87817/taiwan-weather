@@ -1,6 +1,7 @@
 package tw.personal.cwaweather.data
 
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
 
@@ -60,6 +61,28 @@ data class WeatherAlert(
     val detail: String?,
 )
 
+/** Taiwan local times for the county, which CWA publishes per county rather than per town. */
+data class SunTimes(val sunrise: LocalTime?, val sunset: LocalTime?)
+
+/** The strongest shaking CWA recorded in one county, such as 「4級」 or 「5弱」. */
+data class CountyIntensity(val county: String, val intensity: String)
+
+data class Earthquake(
+    val time: OffsetDateTime,
+    /** Where it was, such as 「花蓮縣卓溪鄉」 or 「臺灣東部海域」. */
+    val area: String,
+    /** The epicentre as CWA words it, such as 「花蓮縣政府南南西方 88.7 公里（位於花蓮縣卓溪鄉）」. */
+    val epicenter: String,
+    val magnitude: Double?,
+    val depthKm: Double?,
+    /** Strongest first. */
+    val intensities: List<CountyIntensity>,
+    /** CWA's page for the report. */
+    val reportUrl: String?,
+) {
+    fun intensityIn(county: String): String? = intensities.firstOrNull { it.county == county }?.intensity
+}
+
 data class WeatherSnapshot(
     val place: Place,
     /** Null means no station could be found, or with [currentUnavailable] that the data could not be read. */
@@ -73,6 +96,10 @@ data class WeatherSnapshot(
     /** Epoch millis of the oldest cached response used, or null when everything is live. */
     val offlineSince: Long?,
     val currentUnavailable: Boolean = false,
+    /** Null means the times could not be read. */
+    val sun: SunTimes? = null,
+    /** The latest reports that shook the county. Null means they could not be read. */
+    val earthquakes: List<Earthquake>? = null,
 )
 
 /** County-to-dataset IDs from the CWA API documentation. A county's weekly ID is its 3-day ID + 2. */
