@@ -4,7 +4,10 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.core.content.edit
 
-/** Keeps the manually chosen place and the favorites, in the order they were added. */
+/**
+ * Keeps the manually chosen place, the favorites in the order they were added, and the place the
+ * app last showed, which is what background checks are for.
+ */
 class PlaceStore(private val prefs: SharedPreferences) {
     constructor(context: Context) : this(context.getSharedPreferences("settings", Context.MODE_PRIVATE))
 
@@ -18,6 +21,21 @@ class PlaceStore(private val prefs: SharedPreferences) {
             prefs.edit {
                 putString(KEY_COUNTY, value?.county)
                 putString(KEY_TOWN, value?.town)
+            }
+        }
+
+    /** The place last shown, whether chosen or found from the device location. */
+    var lastShown: Place?
+        get() {
+            val county = prefs.getString(KEY_LAST_COUNTY, null) ?: return null
+            val town = prefs.getString(KEY_LAST_TOWN, null) ?: return null
+            return Place(county, town)
+        }
+        set(value) {
+            if (value == lastShown) return
+            prefs.edit {
+                putString(KEY_LAST_COUNTY, value?.county)
+                putString(KEY_LAST_TOWN, value?.town)
             }
         }
 
@@ -35,6 +53,8 @@ class PlaceStore(private val prefs: SharedPreferences) {
         const val KEY_COUNTY = "county"
         const val KEY_TOWN = "town"
         const val KEY_FAVORITES = "favorites"
+        const val KEY_LAST_COUNTY = "last_county"
+        const val KEY_LAST_TOWN = "last_town"
         const val SEPARATOR = "|"
     }
 }

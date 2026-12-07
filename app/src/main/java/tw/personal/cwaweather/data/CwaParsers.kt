@@ -1,6 +1,8 @@
 package tw.personal.cwaweather.data
 
+import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.OffsetDateTime
 import java.time.format.DateTimeFormatter
 import kotlinx.serialization.json.JsonArray
@@ -86,13 +88,19 @@ fun parseAlerts(
         }
 }
 
+/** A station's WGS84 position, or its first position if WGS84 is not given. */
+private fun stationPosition(item: JsonElement?): Coordinates? {
+    val coordinates = item.obj("GeoInfo").arr("Coordinates")
+    val coordinate = coordinates.firstOrNull { it.text("CoordinateName") == "WGS84" } ?: coordinates.firstOrNull()
+    val latitude = coordinate.number("StationLatitude") ?: return null
+    val longitude = coordinate.number("StationLongitude") ?: return null
+    return Coordinates(latitude, longitude)
+}
+
 fun parseStations(root: JsonObject): List<Station> =
     root.obj("records").arr("Station").mapNotNull { item ->
         val geo = item.obj("GeoInfo")
-        val coordinate = geo.arr("Coordinates").firstOrNull { it.text("CoordinateName") == "WGS84" }
-            ?: geo.arr("Coordinates").firstOrNull()
-        val latitude = coordinate.number("StationLatitude") ?: return@mapNotNull null
-        val longitude = coordinate.number("StationLongitude") ?: return@mapNotNull null
+        val (latitude, longitude) = stationPosition(item) ?: return@mapNotNull null
         val element = item.obj("WeatherElement")
         val extreme = element.obj("DailyExtreme")
         Station(
@@ -201,3 +209,120 @@ fun parseDaily(root: JsonObject, town: String, now: OffsetDateTime): List<DailyF
         )
     }
 }
+
+/** The county's sunrise and sunset on [date], or null if the response has neither. */
+fun parseSunTimes(root: JsonObject, county: String, date: LocalDate): SunTimes? {
+    val day = root.obj("records").obj("locations").list("location")
+        .firstOrNull { it.text("CountyName") == county }
+        .list("time")
+        .firstOrNull { it.text("Date") == date.toString() }
+    fun clock(key: String) = day.text(key)?.let { runCatching { LocalTime.parse(it.trim()) }.getOrNull() }
+    val times = SunTimes(sunrise = clock("SunRiseTime"), sunset = clock("SunSetTime"))
+    return times.takeUnless { it.sunrise == null && it.sunset == null }
+}
+
+/** CWA's intensity scale, weakest first. */
+private val intensityScale = listOf("0級", "1級", "2級", "3級", "4級", "5弱", "5強", "6弱", "6強", "7級")
+
+internal fun intensityRank(intensity: String): Int = intensityScale.indexOf(intensity.trim())
+
+/** Reports from either earthquake dataset, in the order given. */
+fun parseEarthquakes(root: JsonObject): List<Earthquake> =
+    root.obj("records").list("Earthquake").mapNotNull { report ->
+        val info = report.obj("EarthquakeInfo")
+        val time = parseTime(info.text("OriginTime")) ?: return@mapNotNull null
+        // CWA pads the distance with double spaces: 「宜蘭縣政府南南東方  38.8  公里 (位於臺灣東部海域)」.
+        val epicenter = info.obj("Epicenter").text("Location")?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
+        val area = Regex("位於\\s*([^)）]+)").find(epicenter)?.groupValues?.get(1)?.trim() ?: epicenter
+        // Each county has its own entry; entries such as 「最大震度2級地區」 sum several up and are skipped.
+        val intensities = report.obj("Intensity").list("ShakingArea")
+            .filterNot { it.text("AreaDesc").orEmpty().startsWith("最大震度") }
+            .mapNotNull { entry ->
+                val county = entry.text("CountyName")?.takeUnless { "、" in it } ?: return@mapNotNull null
+                val intensity = entry.text("AreaIntensity") ?: return@mapNotNull null
+                CountyIntensity(county, intensity)
+            }
+            .groupBy { it.county }
+            .map { (_, entries) -> entries.maxBy { intensityRank(it.intensity) } }
+            .sortedByDescending { intensityRank(it.intensity) }
+        Earthquake(
+            time = time,
+            area = area,
+            epicenter = epicenter.replace(" (", "（").replace(")", "）"),
+            magnitude = info.obj("EarthquakeMagnitude").number("MagnitudeValue"),
+            depthKm = info.number("FocalDepth"),
+            intensities = intensities,
+            reportUrl = report.text("Web")?.takeIf { it.startsWith("https://") },
+        )
+    }
+
+/** Every gauge in a full O-A0002-001 response. */
+fun parseRainGauges(root: JsonObject): List<RainGauge> =
+    root.obj("records").arr("Station").mapNotNull { item ->
+        val id = item.text("StationId") ?: return@mapNotNull null
+        RainGauge(id, stationPosition(item) ?: return@mapNotNull null)
+    }
+
+/** The gauge's accumulated rain, or null if the response does not have that gauge. */
+fun parseRainfall(root: JsonObject, stationId: String): Rainfall? {
+    val item = root.obj("records").arr("Station").firstOrNull { it.text("StationId") == stationId } ?: return null
+    val element = item.obj("RainfallElement")
+    fun amount(key: String): RainAmount {
+        val text = element.obj(key).text("Precipitation")?.trim()
+        return if (text.equals("T", ignoreCase = true)) RainAmount(null, trace = true) else RainAmount(text?.toDoubleOrNull())
+    }
+    return Rainfall(
+        stationId = stationId,
+        stationName = item.text("StationName").orEmpty(),
+        observedAt = parseTime(item.obj("ObsTime").text("DateTime")),
+        pastHour = amount("Past1hr"),
+        past3Hours = amount("Past3hr"),
+        past24Hours = amount("Past24hr"),
+        past3Days = amount("Past3days"),
+    )
+}
+
+private fun JsonElement?.chinese(key: String): String? =
+    list(key).firstOrNull { it.text("lang") == "zh-hant" }.text("value")
+
+private fun cyclonePoint(fix: JsonElement, time: OffsetDateTime): CyclonePoint? {
+    val latitude = fix.number("CoordinateLatitude") ?: return null
+    val longitude = fix.number("CoordinateLongitude") ?: return null
+    return CyclonePoint(
+        time = time,
+        position = Coordinates(latitude, longitude),
+        maxWind = fix.number("MaxWindSpeed"),
+        maxGust = fix.number("MaxGustSpeed"),
+        pressure = fix.number("Pressure"),
+        movingSpeed = fix.number("MovingSpeed"),
+        movingDirection = fix.text("MovingDirection"),
+        galeRadius = fix.obj("Circle15ms").number("Radius"),
+        note = fix.chinese("StateTransfer"),
+    )
+}
+
+/**
+ * Every tropical cyclone in a W-C0034-005 response, with its latest analysis and its forecasts.
+ * The response can still hold one that ended weeks ago, so callers check the latest analysis time.
+ */
+fun parseTropicalCyclones(root: JsonObject): List<TropicalCyclone> =
+    root.obj("records").obj("TropicalCyclones").list("TropicalCyclone").mapNotNull { item ->
+        val fixes = item.obj("AnalysisData").list("Fix")
+            .mapNotNull { fix -> parseTime(fix.text("DateTime"))?.let { time -> fix to time } }
+            .sortedBy { it.second }
+        val (latestFix, latestTime) = fixes.lastOrNull() ?: return@mapNotNull null
+        val latest = cyclonePoint(latestFix, latestTime) ?: return@mapNotNull null
+        val forecasts = item.obj("ForecastData").list("Fix").mapNotNull { fix ->
+            val start = parseTime(fix.text("InitialTime")) ?: return@mapNotNull null
+            val hours = fix.number("ForecastHour")?.toLong() ?: return@mapNotNull null
+            cyclonePoint(fix, start.plusHours(hours))
+        }.sortedBy { it.time }
+        TropicalCyclone(
+            name = item.text("CwaTyphoonName")?.trim(),
+            internationalName = item.text("TyphoonName")?.trim(),
+            depressionNumber = item.text("CwaTdNo")?.trim(),
+            latest = latest,
+            movement = latestFix.chinese("MovingPrediction"),
+            forecasts = forecasts,
+        )
+    }

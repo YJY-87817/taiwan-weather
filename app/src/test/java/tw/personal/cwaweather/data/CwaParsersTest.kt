@@ -1,6 +1,7 @@
 package tw.personal.cwaweather.data
 
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.OffsetDateTime
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -162,5 +163,96 @@ class CwaParsersTest {
         assertEquals("F-D0047-061", Counties.threeDayDataset("臺北市"))
         assertEquals("F-D0047-063", Counties.weeklyDataset("臺北市"))
         assertEquals("F-D0047-087", Counties.weeklyDataset("金門縣"))
+    }
+
+    @Test
+    fun sunTimesAreReadForTheCountyAndDate() {
+        val root = fixture("sunrise.json")
+        val sun = parseSunTimes(root, "臺北市", LocalDate.of(2026, 12, 7))
+        assertEquals(SunTimes(LocalTime.of(6, 26), LocalTime.of(17, 4)), sun)
+        assertNull(parseSunTimes(root, "臺北市", LocalDate.of(2026, 12, 8)))
+        assertNull(parseSunTimes(root, "新北市", LocalDate.of(2026, 12, 7)))
+    }
+
+    @Test
+    fun earthquakeReportsReadTheirPlaceSizeAndCounties() {
+        val quakes = parseEarthquakes(fixture("earthquakes_significant.json"))
+        assertEquals(6, quakes.size)
+
+        val quake = quakes.first()
+        assertEquals(OffsetDateTime.parse("2026-12-02T12:32:19+08:00"), quake.time)
+        assertEquals("臺灣東部海域", quake.area)
+        assertEquals("宜蘭縣政府南南東方 38.8 公里（位於臺灣東部海域）", quake.epicenter)
+        assertEquals(4.5, quake.magnitude!!, 0.01)
+        assertEquals(15.9, quake.depthKm!!, 0.01)
+        assertEquals("https://scweb.cwa.gov.tw/zh-tw/earthquake/details/2026082", quake.reportUrl)
+        // One entry per county, strongest first; the 「最大震度…地區」 summaries are left out.
+        assertEquals(CountyIntensity("宜蘭縣", "4級"), quake.intensities.first())
+        assertEquals(9, quake.intensities.size)
+        assertEquals("2級", quake.intensityIn("臺北市"))
+        assertNull(quake.intensityIn("連江縣"))
+    }
+
+    @Test
+    fun localEarthquakeAreaIsTheTownWhenOnLand() {
+        val quake = parseEarthquakes(fixture("earthquakes_local.json")).first()
+        assertEquals("花蓮縣卓溪鄉", quake.area)
+        assertEquals(listOf("花蓮縣", "臺東縣", "南投縣", "嘉義縣"), quake.intensities.map { it.county })
+    }
+
+    @Test
+    fun intensitiesRankOnCwaScale() {
+        assertTrue(intensityRank("5弱") > intensityRank("4級"))
+        assertTrue(intensityRank("6強") > intensityRank("6弱"))
+        assertTrue(intensityRank("7級") > intensityRank("6強"))
+        assertEquals(-1, intensityRank("不明"))
+    }
+
+    @Test
+    fun rainGaugesAndTheirRainAreRead() {
+        val root = fixture("rain_gauges.json")
+        val gauges = parseRainGauges(root)
+        assertEquals(5, gauges.size)
+        assertEquals("466920", gauges.first().id)
+
+        val rain = checkNotNull(parseRainfall(root, "466920"))
+        assertEquals("臺北", rain.stationName)
+        assertEquals(RainAmount(0.0), rain.past24Hours)
+        assertNotNull(rain.observedAt)
+        assertNull(parseRainfall(root, "NONE"))
+    }
+
+    @Test
+    fun traceAndMissingRainAreToldApart() {
+        val root = Json.parseToJsonElement(
+            """{"records":{"Station":[{"StationId":"G","StationName":"站","RainfallElement":{
+               "Past1hr":{"Precipitation":"T"},"Past3hr":{"Precipitation":"-998.00"},
+               "Past24hr":{"Precipitation":"12.5"}}}]}}""",
+        ).jsonObject
+        val rain = checkNotNull(parseRainfall(root, "G"))
+        assertEquals(RainAmount(null, trace = true), rain.pastHour)
+        assertEquals(RainAmount(null), rain.past3Hours)
+        assertEquals(RainAmount(12.5), rain.past24Hours)
+        assertEquals(RainAmount(null), rain.past3Days)
+    }
+
+    @Test
+    fun tropicalCyclonesReadTheLatestAnalysisAndTheForecast() {
+        val cyclone = parseTropicalCyclones(fixture("typhoon.json")).single()
+        assertEquals("查帕卡", cyclone.name)
+        assertEquals("CEMPAKA", cyclone.internationalName)
+        assertEquals(OffsetDateTime.parse("2026-11-11T14:00:00+08:00"), cyclone.latest.time)
+        assertEquals(Coordinates(28.9, 149.9), cyclone.latest.position)
+        assertEquals(30.0, cyclone.latest.maxWind!!, 0.01)
+        assertEquals(150.0, cyclone.latest.galeRadius!!, 0.01)
+        assertEquals("ENE", cyclone.latest.movingDirection)
+        assertEquals("以每小時69公里速度，向東北東進行", cyclone.movement)
+
+        assertEquals(
+            listOf(OffsetDateTime.parse("2026-11-11T20:00:00+08:00"), OffsetDateTime.parse("2026-11-12T02:00:00+08:00")),
+            cyclone.forecasts.map { it.time },
+        )
+        assertNull(cyclone.forecasts[0].note)
+        assertEquals("變性為溫帶氣旋", cyclone.forecasts[1].note)
     }
 }

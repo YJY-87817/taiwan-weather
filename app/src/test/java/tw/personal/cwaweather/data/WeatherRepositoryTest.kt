@@ -2,6 +2,7 @@ package tw.personal.cwaweather.data
 
 import java.io.IOException
 import java.nio.file.Files
+import java.time.LocalTime
 import java.time.OffsetDateTime
 import java.util.Collections
 import kotlinx.coroutines.runBlocking
@@ -9,6 +10,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -45,6 +47,21 @@ class WeatherRepositoryTest {
 
     private val noStations = Json.parseToJsonElement("""{"records":{"Station":[]}}""").jsonObject
 
+    /** The captured gauges near 中正區, nearest first: 466920 臺北, A1A9Z0 中正國中, then others. */
+    private fun gaugeResponse(stationId: String?, without: Set<String> = emptySet()): JsonObject {
+        val root = fixture("rain_gauges.json")
+        val stations = root.getValue("records").jsonObject.getValue("Station").jsonArray
+            .filter { it.jsonObject["StationId"]?.jsonPrimitive?.content.let { id -> id !in without && (stationId == null || id == stationId) } }
+        return Json.parseToJsonElement("""{"records":{"Station":$stations}}""").jsonObject
+    }
+
+    private fun gaugeStore() = RainGaugeStore(Files.createTempFile("rain-gauges", ".txt").toFile().apply { delete() })
+
+    /** A store already holding the captured gauges, saved [ageMillis] ago. */
+    private fun keptGauges(ageMillis: Long = 0) = gaugeStore().apply {
+        save(KeptRainGauges(System.currentTimeMillis() - ageMillis, parseRainGauges(gaugeResponse(null))))
+    }
+
     private val threeDayDatasets = Counties.names.mapNotNull(Counties::threeDayDataset).toSet()
 
     private class Call(val dataset: String, val query: Map<String, String>)
@@ -72,6 +89,11 @@ class WeatherRepositoryTest {
             call.dataset == "O-A0001-001" -> all
             call.dataset == "W-C0033-001" -> fixture("alerts_by_county.json")
             call.dataset == "W-C0033-002" -> fixture("alerts_detail.json")
+            call.dataset == "A-B0062-001" -> fixture("sunrise.json")
+            call.dataset == "E-A0015-001" -> fixture("earthquakes_significant.json")
+            call.dataset == "E-A0016-001" -> fixture("earthquakes_local.json")
+            call.dataset == "O-A0002-001" -> gaugeResponse(call.query["StationId"])
+            call.dataset == "W-C0034-005" -> fixture("typhoon.json")
             call.dataset in threeDayDatasets -> fixture("hourly.json")
             else -> fixture("daily.json")
         }
@@ -81,6 +103,8 @@ class WeatherRepositoryTest {
         api: CwaApi,
         verify: suspend (String) -> Unit = {},
         townPositions: TownPositionStore = TownPositionStore(FakeSharedPreferences()),
+        rainGauges: RainGaugeStore = gaugeStore(),
+        at: OffsetDateTime = now,
     ) = WeatherRepository(
         // Ten minutes ahead of the files' real timestamps, so every load asks the API again.
         source = CachedSource(
@@ -90,7 +114,8 @@ class WeatherRepositoryTest {
         ),
         verify = verify,
         townPositions = townPositions,
-        now = { now },
+        rainGauges = rainGauges,
+        now = { at },
     )
 
     @Test
@@ -104,6 +129,179 @@ class WeatherRepositoryTest {
         assertTrue(snapshot.daily!!.isNotEmpty())
         assertEquals(emptyList<WeatherAlert>(), snapshot.alerts)
         assertNull(snapshot.offlineSince)
+    }
+
+    @Test
+    fun sunTimesAreForTheCountyOnTheTaiwanDate() = runBlocking {
+        // The fixture is 臺北市 on 2026-12-07, so the test's clock is set to that day.
+        val api = api()
+        val repository = WeatherRepository(
+            source = CachedSource(api, Files.createTempDirectory("api-cache").toFile()),
+            verify = {},
+            townPositions = TownPositionStore(FakeSharedPreferences()),
+            rainGauges = gaugeStore(),
+            // Still 12-06 in UTC, but already 12-07 in Taiwan.
+            now = { OffsetDateTime.parse("2026-12-06T23:30:00Z") },
+        )
+        val snapshot = repository.loadForPlace(taipei)
+
+        val call = api.calls.single { it.dataset == "A-B0062-001" }
+        assertEquals(mapOf("CountyName" to "臺北市", "Date" to "2026-12-07"), call.query)
+        assertEquals(LocalTime.of(6, 26), snapshot.sun?.sunrise)
+        assertEquals(LocalTime.of(17, 4), snapshot.sun?.sunset)
+    }
+
+    @Test
+    fun earthquakesAreTheLatestThreeThatShookTheCountyFromBothLists() = runBlocking {
+        val snapshot = repository(api()).loadForPlace(taipei)
+
+        // 臺北市 felt one numbered and two local earthquakes in the fixtures.
+        assertEquals(
+            listOf(
+                OffsetDateTime.parse("2026-12-02T20:03:37+08:00"),
+                OffsetDateTime.parse("2026-12-02T12:32:19+08:00"),
+                OffsetDateTime.parse("2026-11-30T08:09:04+08:00"),
+            ),
+            checkNotNull(snapshot.earthquakes).map { it.time },
+        )
+        assertEquals(listOf("1級", "2級", "1級"), snapshot.earthquakes!!.map { it.intensityIn("臺北市") })
+    }
+
+    @Test
+    fun aCountyThatFeltNoneHasAnEmptyListNotAFailure() = runBlocking {
+        val api = api(synoptic = stationsJson("連江縣", "南竿鄉", 26.16, 119.95))
+        val snapshot = repository(api).loadForPlace(Place("連江縣", "南竿鄉"))
+
+        assertEquals(emptyList<Earthquake>(), snapshot.earthquakes)
+    }
+
+    @Test
+    fun earthquakeOrSunFailureStillShowsTheWeather() = runBlocking {
+        val api = api(override = failing("E-A0016-001", "A-B0062-001", error = { IOException("down") }))
+        val snapshot = repository(api).loadForPlace(taipei)
+
+        assertNull(snapshot.earthquakes)
+        assertNull(snapshot.sun)
+        assertNotNull(snapshot.current)
+        assertTrue(snapshot.hourly!!.isNotEmpty())
+        assertNotNull(snapshot.alerts)
+    }
+
+    @Test
+    fun rainfallIsReadAtTheCurrentStationWhenItIsAGauge() = runBlocking {
+        val api = api(synoptic = stationsJson("臺北市", "中正區", 25.04, 121.51, id = "466920"))
+        val snapshot = repository(api).loadForPlace(taipei)
+
+        assertEquals("466920", snapshot.rainfall?.stationId)
+        assertEquals("臺北", snapshot.rainfall?.stationName)
+        // The first load downloads the gauge list once, then asks for the one gauge.
+        val rainCalls = api.calls.filter { it.dataset == "O-A0002-001" }.map { it.query }
+        assertEquals(listOf(emptyMap(), mapOf("StationId" to "466920")), rainCalls)
+    }
+
+    @Test
+    fun keptGaugeListIsUsedWithoutDownloadingItAgain() = runBlocking {
+        val store = gaugeStore()
+        repository(api(), rainGauges = store).loadForPlace(taipei)
+        val api = api()
+        repository(api, rainGauges = store).loadForPlace(taipei)
+
+        assertEquals(listOf("466920"), api.calls.filter { it.dataset == "O-A0002-001" }.map { it.query["StationId"] })
+    }
+
+    @Test
+    fun aGaugeListOlderThanThirtyDaysIsDownloadedAgain() = runBlocking {
+        val api = api()
+        repository(api, rainGauges = keptGauges(ageMillis = 31L * 24 * 60 * 60 * 1000)).loadForPlace(taipei)
+
+        assertTrue(api.calls.any { it.dataset == "O-A0002-001" && it.query.isEmpty() })
+    }
+
+    @Test
+    fun aStationThatIsNotAGaugeUsesTheGaugeNearestTheTown() = runBlocking {
+        // S1 is not in the gauge list; 466920 is the gauge nearest 中正區's centre.
+        val snapshot = repository(api()).loadForPlace(taipei)
+
+        assertEquals("466920", snapshot.rainfall?.stationId)
+    }
+
+    @Test
+    fun aGaugeThatHasGoneGetsTheListAgainAndTheNextNearest() = runBlocking {
+        val api = api(override = { call ->
+            if (call.dataset == "O-A0002-001") gaugeResponse(call.query["StationId"], without = setOf("466920")) else null
+        })
+        val snapshot = repository(api, rainGauges = keptGauges(ageMillis = 2L * 24 * 60 * 60 * 1000)).loadForPlace(taipei)
+
+        assertEquals("A1A9Z0", snapshot.rainfall?.stationId)
+        assertEquals(1, api.calls.count { it.dataset == "O-A0002-001" && it.query.isEmpty() })
+    }
+
+    @Test
+    fun aGaugeThatHasGoneDoesNotGetTheListAgainWithinADay() = runBlocking {
+        val api = api(override = { call ->
+            if (call.dataset == "O-A0002-001") gaugeResponse(call.query["StationId"], without = setOf("466920")) else null
+        })
+        val snapshot = repository(api, rainGauges = keptGauges()).loadForPlace(taipei)
+
+        assertNull(snapshot.rainfall)
+        assertTrue(api.calls.none { it.dataset == "O-A0002-001" && it.query.isEmpty() })
+    }
+
+    @Test
+    fun rainfallFailureStillShowsTheWeather() = runBlocking {
+        val snapshot = repository(api(override = failing("O-A0002-001"))).loadForPlace(taipei)
+
+        assertNull(snapshot.rainfall)
+        assertNotNull(snapshot.current)
+        assertNull(snapshot.offlineSince)
+    }
+
+    @Test
+    fun briefWeatherAsksOnlyForTheObservationAndTheAlertList() = runBlocking {
+        val api = api(synoptic = stationsJson("新北市", "新店區", 24.96, 121.51))
+        val weather = repository(api).briefWeather(newTaipeiXindian, refresh = false)
+
+        assertEquals(newTaipeiXindian, weather.place)
+        assertEquals(24.5, weather.temperature)
+        assertEquals("晴", weather.weather)
+        assertEquals(1, weather.alerts)
+        assertEquals(setOf("O-A0003-001", "W-C0033-001"), api.calls.map { it.dataset }.toSet())
+    }
+
+    @Test
+    fun briefWeatherStillShowsTheTemperatureWhenAlertsCannotBeRead() = runBlocking {
+        val api = api(override = failing("W-C0033-001"))
+        val weather = repository(api).briefWeather(taipei, refresh = false)
+
+        assertEquals(24.5, weather.temperature)
+        assertNull(weather.alerts)
+    }
+
+    @Test
+    fun aCycloneAnalysedWithinADayIsShownWithItsDistance() = runBlocking {
+        // The fixture's latest analysis is 2026-11-11 14:00, at 28.9N 149.9E.
+        val snapshot = repository(api(), at = OffsetDateTime.parse("2026-11-11T20:00:00+08:00")).loadForPlace(taipei)
+
+        val cyclone = checkNotNull(snapshot.cyclones).single()
+        assertEquals("查帕卡", cyclone.name)
+        // 中正區 is at 25.05N 121.52E, about 2,900 km to the west.
+        assertTrue(checkNotNull(cyclone.distanceKm) in 2800.0..3000.0)
+    }
+
+    @Test
+    fun aCycloneNotAnalysedForADayIsLeftOut() = runBlocking {
+        // On 2026-12-07 the list still held this cyclone, last analysed on 11-11.
+        val snapshot = repository(api(), at = OffsetDateTime.parse("2026-12-07T14:00:00+08:00")).loadForPlace(taipei)
+
+        assertEquals(emptyList<TropicalCyclone>(), snapshot.cyclones)
+    }
+
+    @Test
+    fun cycloneFailureStillShowsTheWeather() = runBlocking {
+        val snapshot = repository(api(override = failing("W-C0034-005"))).loadForPlace(taipei)
+
+        assertNull(snapshot.cyclones)
+        assertNotNull(snapshot.current)
     }
 
     @Test
@@ -375,6 +573,8 @@ class WeatherRepositoryTest {
         source = CachedSource(api, Files.createTempDirectory("api-cache").toFile()),
         verify = {},
         townPositions = TownPositionStore(FakeSharedPreferences()),
+        // Kept already, so each load makes the same requests.
+        rainGauges = keptGauges(),
         now = { now },
     )
 
@@ -394,7 +594,10 @@ class WeatherRepositoryTest {
         val afterCoordinates = api.calls.size
         repository.loadAtCoordinates(25.0401, 121.5201, refresh = true)
         assertEquals(
-            setOf("O-A0003-001", "O-A0001-001", "F-D0047-061", "F-D0047-063", "W-C0033-001", "W-C0033-002"),
+            setOf(
+                "O-A0003-001", "O-A0001-001", "F-D0047-061", "F-D0047-063", "W-C0033-001", "W-C0033-002",
+                "A-B0062-001", "E-A0015-001", "E-A0016-001", "O-A0002-001", "W-C0034-005",
+            ),
             api.calls.drop(afterCoordinates).map { it.dataset }.toSet(),
         )
 

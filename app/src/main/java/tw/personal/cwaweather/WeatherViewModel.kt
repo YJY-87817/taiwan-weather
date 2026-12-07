@@ -1,7 +1,10 @@
 package tw.personal.cwaweather
 
+import androidx.glance.appwidget.updateAll
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
@@ -14,17 +17,26 @@ import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import retrofit2.HttpException
+import tw.personal.cwaweather.background.WeatherCheckWorker
+import tw.personal.cwaweather.data.BriefWeather
 import tw.personal.cwaweather.data.CredentialStore
 import tw.personal.cwaweather.data.FusedLocationProvider
 import tw.personal.cwaweather.data.KeyStorageException
 import tw.personal.cwaweather.data.LocationProvider
 import tw.personal.cwaweather.data.LocationUnavailableException
+import tw.personal.cwaweather.data.NotificationSettings
 import tw.personal.cwaweather.data.OutsideTaiwanException
 import tw.personal.cwaweather.data.Place
 import tw.personal.cwaweather.data.PlaceStore
 import tw.personal.cwaweather.data.WeatherRepository
 import tw.personal.cwaweather.data.WeatherSnapshot
 import tw.personal.cwaweather.data.WeatherSource
+import tw.personal.cwaweather.data.WidgetStore
+import tw.personal.cwaweather.data.briefWeatherFrom
+import tw.personal.cwaweather.widget.WeatherWidget
+
+/** One favorite on the overview page. [weather] stays from an earlier read when a new one fails. */
+data class OverviewRow(val place: Place, val weather: BriefWeather? = null, val failed: Boolean = false)
 
 data class WeatherUiState(
     val loading: Boolean = false,
@@ -40,6 +52,15 @@ data class WeatherUiState(
     val showPicker: Boolean = false,
     /** The activity owes a first load: on a new ViewModel, and again after a newly saved key. */
     val startPending: Boolean = true,
+    val alertNotifications: Boolean = false,
+    /** The weakest intensity in the county that is notified, or null for no earthquake notifications. */
+    val quakeThreshold: String? = null,
+    val showNotificationSettings: Boolean = false,
+    /** The place background checks are for: the one the app last showed. */
+    val lastShown: Place? = null,
+    val showOverview: Boolean = false,
+    val overview: List<OverviewRow> = emptyList(),
+    val overviewLoading: Boolean = false,
 )
 
 class WeatherViewModel(
@@ -47,11 +68,26 @@ class WeatherViewModel(
     private val repository: WeatherSource,
     private val places: PlaceStore,
     private val locationProvider: LocationProvider,
+    private val notifications: NotificationSettings,
+    /** Starts the background check when anything is to be notified, and stops it when nothing is. */
+    private val scheduleChecks: (enabled: Boolean) -> Unit,
+    private val clock: () -> Long = System::currentTimeMillis,
+    /** Hands each loaded screen to the home screen widget, which then needs no request of its own. */
+    private val publishWidget: suspend (WeatherSnapshot) -> Unit = {},
+    /** Outlives a recreated activity and a killed process, which the permission prompt can cause. */
+    private val savedState: SavedStateHandle,
 ) : ViewModel() {
     private val state = MutableStateFlow(
-        WeatherUiState(favorites = places.favorites, hasApiKey = credentials.apiKey.isNotBlank()),
+        WeatherUiState(
+            favorites = places.favorites,
+            hasApiKey = credentials.apiKey.isNotBlank(),
+            alertNotifications = notifications.alertsEnabled,
+            quakeThreshold = notifications.quakeThreshold,
+            lastShown = places.lastShown,
+        ),
     )
     private var loadJob: Job? = null
+    private var overviewJob: Job? = null
 
     /** What the screen showed after the last load that worked, to go back to when a later one fails. */
     private var lastLoaded: WeatherUiState? = null
@@ -84,6 +120,100 @@ class WeatherViewModel(
     fun clearKeyError() = state.update { it.copy(keyError = null) }
 
     fun setShowPicker(show: Boolean) = state.update { it.copy(showPicker = show) }
+
+    fun openOverview() {
+        state.update { it.copy(showOverview = true) }
+        loadOverview(refresh = false)
+    }
+
+    fun closeOverview() {
+        overviewJob?.cancel()
+        state.update { it.copy(showOverview = false, overviewLoading = false) }
+    }
+
+    fun refreshOverview() = loadOverview(refresh = true)
+
+    fun selectFromOverview(place: Place) {
+        closeOverview()
+        selectPlace(place)
+    }
+
+    /**
+     * Reads the favorites one after another, so the first download of the country's observation
+     * lists is shared by the rest. On refresh only the first asks CWA again; the others then
+     * reuse what it just downloaded.
+     */
+    private fun loadOverview(refresh: Boolean) {
+        overviewJob?.cancel()
+        val favorites = places.favorites
+        state.update { current ->
+            current.copy(
+                overviewLoading = favorites.isNotEmpty(),
+                overview = favorites.map { place ->
+                    current.overview.firstOrNull { it.place == place }?.copy(failed = false) ?: OverviewRow(place)
+                },
+            )
+        }
+        overviewJob = viewModelScope.launch {
+            favorites.forEachIndexed { index, place ->
+                val weather = try {
+                    repository.briefWeather(place, refresh = refresh && index == 0)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    null
+                }
+                state.update { current ->
+                    current.copy(
+                        overview = current.overview.map { row ->
+                            when {
+                                row.place != place -> row
+                                weather != null -> OverviewRow(place, weather)
+                                else -> row.copy(failed = true)
+                            }
+                        },
+                    )
+                }
+            }
+            state.update { it.copy(overviewLoading = false) }
+        }
+    }
+
+    fun setShowNotificationSettings(show: Boolean) = state.update { it.copy(showNotificationSettings = show) }
+
+    /**
+     * Keeps a notification choice while the permission prompt is open. The activity can be
+     * recreated meanwhile (the screen rotated, or the process ended), so it is not kept there.
+     */
+    fun holdNotificationsForPermission(alerts: Boolean, quakeThreshold: String?) {
+        savedState[KEY_PENDING] = true
+        savedState[KEY_PENDING_ALERTS] = alerts
+        savedState[KEY_PENDING_THRESHOLD] = quakeThreshold
+    }
+
+    /** Applies the held choice if the permission was granted, and drops it either way. */
+    fun notificationPermissionResult(granted: Boolean) {
+        if (savedState.get<Boolean>(KEY_PENDING) != true) return
+        val alerts = savedState.get<Boolean>(KEY_PENDING_ALERTS) ?: false
+        val threshold = savedState.get<String>(KEY_PENDING_THRESHOLD)
+        savedState.remove<Boolean>(KEY_PENDING)
+        savedState.remove<Boolean>(KEY_PENDING_ALERTS)
+        savedState.remove<String>(KEY_PENDING_THRESHOLD)
+        if (granted) {
+            setNotifications(alerts, threshold)
+        } else {
+            setShowNotificationSettings(false)
+            showMessage("沒有通知權限，所以沒有開啟通知；之後要用，可以到系統設定開啟這個 App 的通知權限。")
+        }
+    }
+
+    /** Callers must already hold the notification permission when turning anything on. */
+    fun setNotifications(alerts: Boolean, quakeThreshold: String?) {
+        notifications.alertsEnabled = alerts
+        notifications.setQuakeThreshold(quakeThreshold, clock())
+        state.update { it.copy(alertNotifications = alerts, quakeThreshold = quakeThreshold) }
+        scheduleChecks(notifications.anyEnabled)
+    }
 
     /**
      * Saves the key only after CWA accepts it. The check outlives a recreated activity, and its
@@ -203,8 +333,18 @@ class WeatherViewModel(
         loadJob = viewModelScope.launch {
             try {
                 val snapshot = load()
-                state.update { it.copy(loading = false, place = snapshot.place, snapshot = snapshot) }
+                places.lastShown = snapshot.place
+                state.update {
+                    it.copy(loading = false, place = snapshot.place, snapshot = snapshot, lastShown = snapshot.place)
+                }
                 lastLoaded = state.value
+                try {
+                    publishWidget(snapshot)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // The widget keeps what it had; the screen has what matters.
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -238,6 +378,10 @@ class WeatherViewModel(
     }
 
     companion object {
+        private const val KEY_PENDING = "pending_notifications"
+        private const val KEY_PENDING_ALERTS = "pending_alerts"
+        private const val KEY_PENDING_THRESHOLD = "pending_quake_threshold"
+
         val Factory = viewModelFactory {
             initializer {
                 val application = checkNotNull(this[APPLICATION_KEY])
@@ -247,6 +391,15 @@ class WeatherViewModel(
                     repository = WeatherRepository.create(application, credentials),
                     places = PlaceStore(application),
                     locationProvider = FusedLocationProvider(application),
+                    notifications = NotificationSettings(application),
+                    scheduleChecks = { enabled -> WeatherCheckWorker.schedule(application, enabled) },
+                    publishWidget = { snapshot ->
+                        briefWeatherFrom(snapshot)?.let { weather ->
+                            WidgetStore(application).save(weather)
+                            WeatherWidget().updateAll(application)
+                        }
+                    },
+                    savedState = createSavedStateHandle(),
                 )
             }
         }

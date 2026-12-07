@@ -57,6 +57,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -74,11 +75,16 @@ import kotlin.math.roundToInt
 import tw.personal.cwaweather.WeatherUiState
 import tw.personal.cwaweather.data.CurrentWeather
 import tw.personal.cwaweather.data.DailyForecast
+import tw.personal.cwaweather.data.Earthquake
 import tw.personal.cwaweather.data.HourlyForecast
 import tw.personal.cwaweather.data.Place
+import tw.personal.cwaweather.data.Rainfall
+import tw.personal.cwaweather.data.SunTimes
 import tw.personal.cwaweather.data.TAIWAN_OFFSET
+import tw.personal.cwaweather.data.TropicalCyclone
 import tw.personal.cwaweather.data.WeatherAlert
 import tw.personal.cwaweather.data.inTaiwan
+import tw.personal.cwaweather.data.intensityRank
 
 internal val observedFormat: DateTimeFormatter = DateTimeFormatter.ofPattern("M/d HH:mm")
 private val timeOnlyFormat = DateTimeFormatter.ofPattern("HH:mm")
@@ -100,6 +106,12 @@ fun WeatherScreen(
     onSaveApiKey: (String) -> Unit,
     onKeyEdited: () -> Unit,
     loadTowns: suspend (String) -> Result<List<String>>,
+    onShowNotificationSettings: (Boolean) -> Unit,
+    onChangeNotifications: (alerts: Boolean, quakeThreshold: String?) -> Unit,
+    onOpenOverview: () -> Unit,
+    onCloseOverview: () -> Unit,
+    onRefreshOverview: () -> Unit,
+    onSelectFromOverview: (Place) -> Unit,
 ) {
     // The first run has no key, so the whole screen explains how to get one.
     if (!state.hasApiKey) {
@@ -113,6 +125,17 @@ fun WeatherScreen(
         return
     }
 
+    if (state.showOverview) {
+        FavoritesOverview(
+            rows = state.overview,
+            loading = state.overviewLoading,
+            onBack = onCloseOverview,
+            onRefresh = onRefreshOverview,
+            onSelect = onSelectFromOverview,
+        )
+        return
+    }
+
     val snapshot = state.snapshot
     Scaffold(
         topBar = {
@@ -120,6 +143,9 @@ fun WeatherScreen(
                 TopAppBar(
                     title = { PlaceTitle(state.place, onClick = { onShowPicker(true) }) },
                     actions = {
+                        IconButton(onClick = onOpenOverview) {
+                            Icon(AppIcons.List, contentDescription = "收藏地點總覽", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                         state.place?.let { place ->
                             val favorite = place in state.favorites
                             IconButton(onClick = { onToggleFavorite(place) }) {
@@ -175,13 +201,14 @@ fun WeatherScreen(
             }
             if (snapshot != null) {
                 item { AlertsSection(snapshot.alerts) }
+                snapshot.cyclones?.forEach { cyclone -> item { CycloneCard(cyclone, snapshot.place) } }
                 val current = snapshot.current
                 val hourly = snapshot.hourly
                 val daily = snapshot.daily
                 when {
                     current != null -> {
                         item { CurrentHero(current) }
-                        item { Readings(current, rainChance = hourly?.firstOrNull()?.rainChance) }
+                        item { Readings(current, rainChance = hourly?.firstOrNull()?.rainChance, rainfall = snapshot.rainfall) }
                         item { StationLine(current, snapshot.place) }
                     }
                     snapshot.currentUnavailable -> item {
@@ -189,6 +216,7 @@ fun WeatherScreen(
                     }
                     else -> item { SectionNotice("目前天氣", "附近沒有可用的測站觀測資料") }
                 }
+                snapshot.sun?.let { sun -> item { SunLine(sun, snapshot.place.county) } }
                 when {
                     hourly == null -> item {
                         SectionNotice("未來 3 天", "預報暫時無法取得", failed = true, onRetry = onRefresh)
@@ -203,6 +231,7 @@ fun WeatherScreen(
                     daily.isEmpty() -> item { SectionNotice("未來 1 週", "這個地點目前沒有預報資料") }
                     else -> item { DailySection(daily) }
                 }
+                item { EarthquakeSection(snapshot.earthquakes, snapshot.place.county, onRetry = onRefresh) }
             }
             item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -212,6 +241,7 @@ fun WeatherScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    TextButton(onClick = { onShowNotificationSettings(true) }) { Text("通知設定") }
                     TextButton(onClick = { onAskForKey(true) }) { Text("授權碼設定") }
                 }
             }
@@ -225,6 +255,16 @@ fun WeatherScreen(
             onSave = onSaveApiKey,
             onEdited = onKeyEdited,
             onDismiss = { onAskForKey(false) },
+        )
+    }
+
+    if (state.showNotificationSettings) {
+        NotificationSettingsDialog(
+            alerts = state.alertNotifications,
+            quakeThreshold = state.quakeThreshold,
+            place = state.lastShown,
+            onChange = onChangeNotifications,
+            onDismiss = { onShowNotificationSettings(false) },
         )
     }
 
@@ -550,8 +590,9 @@ private fun temperatureText(value: Double?) = buildAnnotatedString {
 }
 
 @Composable
-private fun Readings(current: CurrentWeather, rainChance: Int?) {
+private fun Readings(current: CurrentWeather, rainChance: Int?, rainfall: Rainfall?) {
     val station = current.station
+    var showRainfall by rememberSaveable { mutableStateOf(false) }
     val tiles: List<@Composable () -> Unit> = listOf(
         { ReadingTile(AppIcons.Humidity, "濕度", station.humidity?.roundToInt()?.toString(), "%") },
         {
@@ -569,7 +610,24 @@ private fun Readings(current: CurrentWeather, rainChance: Int?) {
             }
         },
         { ReadingTile(AppIcons.Umbrella, "降雨機率", rainChance?.toString(), "%") },
-        { ReadingTile(AppIcons.Rain, "本日雨量", rainText(station).removeSuffix(" mm").takeUnless { it == "—" }, if (station.precipitationTrace) "" else "mm") },
+        {
+            ReadingTile(
+                AppIcons.Rain,
+                "本日雨量",
+                rainText(station).removeSuffix(" mm").takeUnless { it == "—" },
+                if (station.precipitationTrace) "" else "mm",
+                onClick = rainfall?.let { { showRainfall = !showRainfall } },
+                onClickLabel = if (showRainfall) "收合累積雨量" else "展開累積雨量",
+            ) {
+                if (rainfall != null) {
+                    Icon(
+                        if (showRainfall) AppIcons.ExpandLess else AppIcons.ExpandMore,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        },
         {
             ReadingTile(AppIcons.Sun, "紫外線", station.uvIndex?.roundToInt()?.toString(), "") {
                 station.uvIndex?.let { Text(uvLevel(it), style = MaterialTheme.typography.bodySmall) }
@@ -583,6 +641,40 @@ private fun Readings(current: CurrentWeather, rainChance: Int?) {
                 row.forEach { tile -> Box(Modifier.weight(1f)) { tile() } }
             }
         }
+        if (showRainfall && rainfall != null) RainfallPanel(rainfall, sameStation = rainfall.stationId == station.id)
+    }
+}
+
+/** Rain over the past hours and days, opened from the day's rain tile. */
+@Composable
+private fun RainfallPanel(rainfall: Rainfall, sameStation: Boolean) {
+    val variant = MaterialTheme.colorScheme.onSurfaceVariant
+    Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("累積雨量", style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(
+                    "1 小時" to rainfall.pastHour,
+                    "3 小時" to rainfall.past3Hours,
+                    "24 小時" to rainfall.past24Hours,
+                    "3 天" to rainfall.past3Days,
+                ).forEach { (label, amount) ->
+                    Column(Modifier.weight(1f)) {
+                        Text("過去 $label", style = MaterialTheme.typography.bodySmall, color = variant, maxLines = 1)
+                        Text(rainAmountText(amount), style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                    }
+                }
+            }
+            // Another gauge's figures would not add up with the day's rain above, so it is named.
+            Text(
+                listOfNotNull(
+                    if (sameStation) null else "${rainfall.stationName}雨量站",
+                    rainfall.observedAt?.let { "${it.inTaiwan().format(timeOnlyFormat)} 觀測" },
+                ).joinToString("・"),
+                style = MaterialTheme.typography.bodySmall,
+                color = variant,
+            )
+        }
     }
 }
 
@@ -592,12 +684,18 @@ private fun ReadingTile(
     label: String,
     value: String?,
     unit: String,
+    onClick: (() -> Unit)? = null,
+    onClickLabel: String? = null,
     extra: (@Composable () -> Unit)? = null,
 ) {
     val variant = MaterialTheme.colorScheme.onSurfaceVariant
     Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
         Column(
-            Modifier.fillMaxWidth().heightIn(min = 96.dp).padding(12.dp),
+            Modifier
+                .fillMaxWidth()
+                .then(if (onClick != null) Modifier.clickable(onClickLabel = onClickLabel, onClick = onClick) else Modifier)
+                .heightIn(min = 96.dp)
+                .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -644,7 +742,7 @@ private fun StationLine(current: CurrentWeather, place: Place) {
 }
 
 @Composable
-private fun WeatherIcon(text: String?, night: Boolean, size: Dp = 24.dp) {
+internal fun WeatherIcon(text: String?, night: Boolean, size: Dp = 24.dp) {
     val kind = weatherKind(text) ?: return Spacer(Modifier.size(size))
     val colors = MaterialTheme.colorScheme
     val warm = LocalWeatherColors.current.warm
@@ -815,5 +913,189 @@ private fun RangeBar(low: Double?, high: Double?, bottom: Double, top: Double, m
             size = androidx.compose.ui.geometry.Size((end - start).coerceAtLeast(size.height), size.height),
             cornerRadius = radius,
         )
+    }
+}
+
+/** The county's times, labelled as such, since a town at the county's far edge can differ by minutes. */
+@Composable
+private fun SunLine(sun: SunTimes, county: String) {
+    Row(
+        Modifier.padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(AppIcons.Sun, contentDescription = null, tint = LocalWeatherColors.current.warm, modifier = Modifier.size(16.dp))
+        Text(
+            "${sunText(sun)}（$county）",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+private const val EARTHQUAKE_TITLE = "最近有感地震"
+
+/** Reports that shook the county, newest first; one at a time opens to show the rest of the report. */
+@Composable
+private fun EarthquakeSection(quakes: List<Earthquake>?, county: String, onRetry: () -> Unit) {
+    when {
+        quakes == null -> SectionNotice(EARTHQUAKE_TITLE, "地震資料暫時無法取得", failed = true, onRetry = onRetry)
+        quakes.isEmpty() -> SectionNotice(EARTHQUAKE_TITLE, "${county}近期沒有有感地震")
+        else -> {
+            var open by rememberSaveable { mutableStateOf<String?>(null) }
+            SectionCard(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 8.dp)) {
+                SectionTitle(EARTHQUAKE_TITLE)
+                // Reports come out minutes after the shaking, so nobody should wait on this for a warning.
+                Text(
+                    "地震發生後發布的報告，不是地震速報",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Column {
+                    quakes.forEachIndexed { index, quake ->
+                        if (index > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(LocalWeatherColors.current.track))
+                        val key = quake.time.toString()
+                        EarthquakeRow(
+                            quake,
+                            county,
+                            expanded = open == key,
+                            onClick = { open = if (open == key) null else key },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EarthquakeRow(quake: Earthquake, county: String, expanded: Boolean, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val intensity = quake.intensityIn(county)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClickLabel = if (expanded) "收合報告" else "展開報告", onClick = onClick)
+            .padding(vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text(quake.area, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    listOfNotNull(
+                        quake.time.inTaiwan().format(observedFormat),
+                        quake.magnitude?.let { "規模 %.1f".format(it) },
+                    ).joinToString("・"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+            if (intensity != null) {
+                StatusChip(
+                    "$county $intensity",
+                    // Intensity 4 and above can topple things and is worth setting apart.
+                    if (intensityRank(intensity) >= 4) LocalWeatherColors.current.alertChip else colors.surfaceContainerHighest,
+                )
+            }
+            Icon(
+                if (expanded) AppIcons.ExpandLess else AppIcons.ExpandMore,
+                contentDescription = null,
+                tint = colors.onSurfaceVariant,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        if (expanded) EarthquakeDetail(quake)
+    }
+}
+
+@Composable
+private fun EarthquakeDetail(quake: Earthquake) {
+    val uriHandler = LocalUriHandler.current
+    val body = MaterialTheme.typography.bodyMedium
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (quake.epicenter.isNotEmpty()) Text("震央：${quake.epicenter}", style = body)
+        earthquakeSizeText(quake).takeIf { it.isNotEmpty() }?.let { Text(it, style = body) }
+        if (quake.intensities.isNotEmpty()) Text("各地最大震度：${intensitiesText(quake)}", style = body)
+        quake.reportUrl?.let { url ->
+            TextButton(
+                // A phone without a browser cannot open it, which must not crash the app.
+                onClick = { runCatching { uriHandler.openUri(url) } },
+                contentPadding = PaddingValues(horizontal = 0.dp),
+            ) { Text("在氣象署網站查看報告") }
+        }
+    }
+}
+
+/** Shown only while a cyclone is being tracked; its forecast opens below. */
+@Composable
+private fun CycloneCard(cyclone: TropicalCyclone, place: Place) {
+    var open by rememberSaveable(cyclone.name, cyclone.depressionNumber) { mutableStateOf(false) }
+    val latest = cyclone.latest
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = colors.secondaryContainer,
+        contentColor = colors.onSecondaryContainer,
+    ) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(AppIcons.Wind, contentDescription = null, modifier = Modifier.size(22.dp))
+                Text(
+                    cycloneName(cyclone),
+                    modifier = Modifier.weight(1f).semantics { heading() },
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+                cycloneStrength(latest.maxWind)?.let { StatusChip(it, colors.surface) }
+            }
+            cyclone.distanceKm?.let {
+                Text("中心距離${place.county}${place.town}約 ${"%,d".format(it.roundToInt())} 公里", style = MaterialTheme.typography.bodyLarge)
+            }
+            val body = MaterialTheme.typography.bodyMedium
+            Text("${latest.time.inTaiwan().format(observedFormat)} 中心位置 ${positionText(latest.position)}", style = body)
+            listOfNotNull(
+                latest.maxWind?.let { "近中心最大風速 ${it.roundToInt()} m/s" },
+                latest.maxGust?.let { "瞬間 ${it.roundToInt()} m/s" },
+                latest.pressure?.let { "氣壓 ${it.roundToInt()} hPa" },
+            ).takeIf { it.isNotEmpty() }?.let { Text(it.joinToString("・"), style = body) }
+            latest.galeRadius?.let { Text("七級風暴風半徑 ${it.roundToInt()} 公里", style = body) }
+            (cyclone.movement ?: latest.movingDirection?.let { "向${compassName(it)}移動" })?.let { Text(it, style = body) }
+            if (cyclone.forecasts.isNotEmpty()) {
+                TextButton(onClick = { open = !open }, contentPadding = PaddingValues(horizontal = 0.dp)) {
+                    Text(if (open) "收合預報" else "預報路徑（${cyclone.forecasts.size} 個時間點）")
+                }
+            }
+            if (open) CycloneForecastTable(cyclone)
+        }
+    }
+}
+
+@Composable
+private fun CycloneForecastTable(cyclone: TropicalCyclone) {
+    val small = MaterialTheme.typography.bodySmall
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row {
+            listOf("時間" to 0.9f, "中心位置" to 1.6f, "風速" to 0.7f, "移動" to 1f).forEach { (title, weight) ->
+                Text(title, Modifier.weight(weight), style = small, fontWeight = FontWeight.Bold)
+            }
+        }
+        cyclone.forecasts.forEach { point ->
+            Row {
+                Text(point.time.inTaiwan().format(observedFormat), Modifier.weight(0.9f), style = small)
+                Text(positionText(point.position), Modifier.weight(1.6f), style = small)
+                Text(point.maxWind?.let { "${it.roundToInt()} m/s" } ?: "—", Modifier.weight(0.7f), style = small)
+                Text(
+                    listOfNotNull(
+                        point.movingDirection?.let(::compassName),
+                        point.movingSpeed?.let { "${it.roundToInt()} km/h" },
+                    ).joinToString(" ").ifEmpty { "—" },
+                    Modifier.weight(1f),
+                    style = small,
+                )
+            }
+            point.note?.let { Text(it, style = small, fontWeight = FontWeight.Medium) }
+        }
+        Text("預報位置有誤差，請以氣象署發布的颱風消息為準。", style = small)
     }
 }

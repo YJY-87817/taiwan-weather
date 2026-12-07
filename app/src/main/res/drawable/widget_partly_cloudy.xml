@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The app's line icon for the home screen widget, which cannot draw Compose vectors. Tinted where shown. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:pathData="M8 3.5v1.2M3 8.5h1.2M4.5 5l.8.8M11.5 5l-.8.8M5.2 11a3.3 3.3 0 0 1 5.9-2.4"
+        android:strokeColor="#FF000000"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M9 20h8.5a3.5 3.5 0 0 0 .4-7A5 5 0 0 0 8.3 14 3 3 0 0 0 9 20z"
+        android:strokeColor="#FF000000"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">台灣天氣</string>
+    <string name="widget_name">目前天氣</string>
+    <string name="widget_description">App 最後顯示地點的氣溫、天氣、今日高低溫和特報</string>
 </resources>

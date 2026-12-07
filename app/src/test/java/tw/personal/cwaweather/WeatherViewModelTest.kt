@@ -1,6 +1,7 @@
 package tw.personal.cwaweather
 
 import java.io.IOException
+import androidx.lifecycle.SavedStateHandle
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -20,12 +21,14 @@ import org.junit.Before
 import org.junit.Test
 import retrofit2.HttpException
 import retrofit2.Response
+import tw.personal.cwaweather.data.BriefWeather
 import tw.personal.cwaweather.data.Coordinates
 import tw.personal.cwaweather.data.CredentialStore
 import tw.personal.cwaweather.data.FakeCipher
 import tw.personal.cwaweather.data.FakeSharedPreferences
 import tw.personal.cwaweather.data.LocationProvider
 import tw.personal.cwaweather.data.LocationUnavailableException
+import tw.personal.cwaweather.data.NotificationSettings
 import tw.personal.cwaweather.data.OutsideTaiwanException
 import tw.personal.cwaweather.data.Place
 import tw.personal.cwaweather.data.PlaceStore
@@ -63,6 +66,13 @@ class WeatherViewModelTest {
             return atCoordinates(latitude, longitude)
         }
         override suspend fun towns(county: String) = townsOf(county)
+
+        var brief: suspend (Place) -> BriefWeather = { BriefWeather(it, 20.0, "晴", null, null, 0, null) }
+        val briefLoads = mutableListOf<Pair<Place, Boolean>>()
+        override suspend fun briefWeather(place: Place, refresh: Boolean): BriefWeather {
+            briefLoads += place to refresh
+            return brief(place)
+        }
     }
 
     private val source = FakeSource()
@@ -73,7 +83,23 @@ class WeatherViewModelTest {
     private val places = PlaceStore(placePrefs)
     private var location: suspend () -> Coordinates = { Coordinates(25.04, 121.52) }
 
-    private fun viewModel() = WeatherViewModel(credentials, source, places, LocationProvider { location() })
+    private val notifications = NotificationSettings(FakeSharedPreferences())
+    private val scheduled = mutableListOf<Boolean>()
+    private val published = mutableListOf<Place>()
+
+    private var savedState = SavedStateHandle()
+
+    private fun viewModel() = WeatherViewModel(
+        credentials,
+        source,
+        places,
+        LocationProvider { location() },
+        notifications,
+        scheduleChecks = { scheduled += it },
+        clock = { 1_000L },
+        publishWidget = { published += it.place },
+        savedState = savedState,
+    )
 
     @Before
     fun setUp() = Dispatchers.setMain(UnconfinedTestDispatcher())
@@ -399,7 +425,10 @@ class WeatherViewModelTest {
         CredentialStore(credentialPrefs, cipher).save("KEY")
         cipher.decryptFails = true
         val credentials = CredentialStore(credentialPrefs, cipher)
-        val viewModel = WeatherViewModel(credentials, source, places, LocationProvider { location() })
+        val viewModel = WeatherViewModel(
+            credentials, source, places, LocationProvider { location() }, notifications, { },
+            savedState = SavedStateHandle(),
+        )
 
         assertFalse(viewModel.hasApiKey())
         viewModel.askForMissingKey()
@@ -506,5 +535,160 @@ class WeatherViewModelTest {
         viewModel.showMessage("需要授權碼")
         assertEquals("需要授權碼", viewModel.uiState.value.message)
         assertFalse(viewModel.uiState.value.loading)
+    }
+
+    @Test
+    fun notificationChoicesAreSavedAndStartOrStopTheChecks() {
+        val viewModel = viewModel()
+        viewModel.setNotifications(alerts = true, quakeThreshold = null)
+        viewModel.setNotifications(alerts = true, quakeThreshold = "4級")
+        viewModel.setNotifications(alerts = false, quakeThreshold = null)
+
+        assertEquals(listOf(true, true, false), scheduled)
+        assertFalse(notifications.alertsEnabled)
+        assertNull(notifications.quakeThreshold)
+        assertFalse(viewModel.uiState.value.alertNotifications)
+    }
+
+    @Test
+    fun savedNotificationChoicesAreShownAtStart() {
+        notifications.alertsEnabled = true
+        notifications.setQuakeThreshold("3級", 0)
+        val state = viewModel().uiState.value
+
+        assertTrue(state.alertNotifications)
+        assertEquals("3級", state.quakeThreshold)
+    }
+
+    @Test
+    fun theLastShownPlaceIsKeptForBackgroundChecksEvenFromTheDeviceLocation() {
+        source.forPlace = { snapshot(it) }
+        source.atCoordinates = { _, _ -> snapshot(kaohsiung) }
+        val viewModel = viewModel()
+        viewModel.selectPlace(taipei)
+        assertEquals(taipei, places.lastShown)
+
+        viewModel.loadDeviceLocation()
+        assertEquals(kaohsiung, places.lastShown)
+        assertEquals(kaohsiung, viewModel.uiState.value.lastShown)
+    }
+
+    @Test
+    fun aFailedLoadDoesNotChangeTheLastShownPlace() {
+        source.forPlace = { if (it == taipei) snapshot(it) else throw IOException("down") }
+        val viewModel = viewModel()
+        viewModel.selectPlace(taipei)
+        viewModel.selectPlace(kaohsiung)
+
+        assertEquals(taipei, places.lastShown)
+    }
+
+    @Test
+    fun eachLoadedScreenGoesToTheWidgetButAFailedOneDoesNot() {
+        source.forPlace = { if (it == taipei) snapshot(it) else throw IOException("down") }
+        val viewModel = viewModel()
+        viewModel.selectPlace(taipei)
+        viewModel.selectPlace(kaohsiung)
+
+        assertEquals(listOf(taipei), published)
+    }
+
+    @Test
+    fun overviewReadsEachFavoriteInOrder() {
+        places.favorites = listOf(taipei, kaohsiung)
+        val viewModel = viewModel()
+        viewModel.openOverview()
+
+        val state = viewModel.uiState.value
+        assertTrue(state.showOverview)
+        assertFalse(state.overviewLoading)
+        assertEquals(listOf(taipei, kaohsiung), state.overview.map { it.place })
+        assertEquals(listOf(20.0, 20.0), state.overview.map { it.weather?.temperature })
+        assertEquals(listOf(taipei to false, kaohsiung to false), source.briefLoads)
+    }
+
+    @Test
+    fun overviewRefreshAsksCwaOnlyForTheFirstFavorite() {
+        places.favorites = listOf(taipei, kaohsiung)
+        val viewModel = viewModel()
+        viewModel.openOverview()
+        source.briefLoads.clear()
+        viewModel.refreshOverview()
+
+        assertEquals(listOf(taipei to true, kaohsiung to false), source.briefLoads)
+    }
+
+    @Test
+    fun aFavoriteThatFailsKeepsItsEarlierReadingMarkedAsFailed() {
+        places.favorites = listOf(taipei, kaohsiung)
+        val viewModel = viewModel()
+        viewModel.openOverview()
+        source.brief = { if (it == kaohsiung) throw IOException("down") else BriefWeather(it, 21.0, "晴", null, null, 0, null) }
+        viewModel.refreshOverview()
+
+        val (first, second) = viewModel.uiState.value.overview
+        assertEquals(21.0, first.weather?.temperature)
+        assertFalse(first.failed)
+        assertEquals(20.0, second.weather?.temperature)
+        assertTrue(second.failed)
+    }
+
+    @Test
+    fun choosingFromTheOverviewClosesItAndShowsThatPlace() {
+        places.favorites = listOf(kaohsiung)
+        source.forPlace = { snapshot(it) }
+        val viewModel = viewModel()
+        viewModel.openOverview()
+        viewModel.selectFromOverview(kaohsiung)
+
+        val state = viewModel.uiState.value
+        assertFalse(state.showOverview)
+        assertEquals(kaohsiung, state.place)
+    }
+
+    @Test
+    fun aChoiceHeldForThePermissionIsAppliedOnceGranted() {
+        val viewModel = viewModel()
+        viewModel.setShowNotificationSettings(true)
+        viewModel.holdNotificationsForPermission(alerts = true, quakeThreshold = "4級")
+        assertFalse(notifications.alertsEnabled)
+
+        viewModel.notificationPermissionResult(granted = true)
+
+        assertTrue(notifications.alertsEnabled)
+        assertEquals("4級", notifications.quakeThreshold)
+        assertEquals(listOf(true), scheduled)
+        assertTrue(viewModel.uiState.value.showNotificationSettings)
+    }
+
+    @Test
+    fun aHeldChoiceSurvivesTheProcessEndingDuringThePrompt() {
+        viewModel().holdNotificationsForPermission(alerts = false, quakeThreshold = "3級")
+        // A new ViewModel restored from the same saved state, as after the system ended the process.
+        savedState = SavedStateHandle(savedState.keys().associateWith { savedState.get<Any>(it) })
+
+        viewModel().notificationPermissionResult(granted = true)
+
+        assertFalse(notifications.alertsEnabled)
+        assertEquals("3級", notifications.quakeThreshold)
+    }
+
+    @Test
+    fun aRefusedPermissionDropsTheChoiceAndSaysWhy() {
+        val viewModel = viewModel()
+        viewModel.setShowNotificationSettings(true)
+        viewModel.holdNotificationsForPermission(alerts = true, quakeThreshold = null)
+
+        viewModel.notificationPermissionResult(granted = false)
+
+        assertFalse(notifications.alertsEnabled)
+        assertEquals(emptyList<Boolean>(), scheduled)
+        val state = viewModel.uiState.value
+        assertFalse(state.showNotificationSettings)
+        assertTrue(state.message!!.contains("沒有通知權限"))
+
+        // Nothing is left held, so a later result changes nothing.
+        viewModel.notificationPermissionResult(granted = true)
+        assertFalse(notifications.alertsEnabled)
     }
 }

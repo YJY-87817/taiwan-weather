@@ -2,9 +2,16 @@ package tw.personal.cwaweather.ui
 
 import java.time.LocalDate
 import java.time.OffsetDateTime
+import java.time.format.DateTimeFormatter
 import kotlin.math.roundToInt
+import tw.personal.cwaweather.data.BriefWeather
+import tw.personal.cwaweather.data.Coordinates
+import tw.personal.cwaweather.data.Earthquake
 import tw.personal.cwaweather.data.Place
+import tw.personal.cwaweather.data.RainAmount
 import tw.personal.cwaweather.data.Station
+import tw.personal.cwaweather.data.SunTimes
+import tw.personal.cwaweather.data.TropicalCyclone
 import tw.personal.cwaweather.data.inTaiwan
 
 /** A favorite's chip text: the town, with its county in front when another favorite shares the town's name. */
@@ -70,3 +77,82 @@ internal fun dayName(date: LocalDate, today: LocalDate): String = when (date) {
 /** The indexes where a new Taiwan day begins, so the forecast strip can mark each midnight. */
 internal fun dayBreaks(times: List<OffsetDateTime>): List<Int> =
     times.indices.drop(1).filter { times[it].inTaiwan().toLocalDate() != times[it - 1].inTaiwan().toLocalDate() }
+
+private val clockFormat = DateTimeFormatter.ofPattern("HH:mm")
+
+/** 「日出 06:26・日落 17:04」, leaving out a time CWA did not give. */
+internal fun sunText(sun: SunTimes): String = listOfNotNull(
+    sun.sunrise?.let { "日出 ${it.format(clockFormat)}" },
+    sun.sunset?.let { "日落 ${it.format(clockFormat)}" },
+).joinToString("・")
+
+/** 「規模 4.5・深度 15.9 公里」, leaving out what CWA did not give. */
+internal fun earthquakeSizeText(quake: Earthquake): String = listOfNotNull(
+    quake.magnitude?.let { "規模 %.1f".format(it) },
+    quake.depthKm?.let { "深度 %.1f 公里".format(it) },
+).joinToString("・")
+
+/** 「宜蘭縣 4級、花蓮縣 3級」. */
+internal fun intensitiesText(quake: Earthquake): String =
+    quake.intensities.joinToString("、") { "${it.county} ${it.intensity}" }
+
+/** 「1.5 mm」, 「微量」 for rain too slight to measure, or 「—」 when there is no reading. */
+internal fun rainAmountText(amount: RainAmount): String = when {
+    amount.trace -> "微量"
+    amount.millimetres != null -> "%.1f mm".format(amount.millimetres)
+    else -> "—"
+}
+
+/** CWA's classes by maximum sustained wind near the centre, in m/s. */
+internal fun cycloneStrength(maxWind: Double?): String? = when {
+    maxWind == null -> null
+    maxWind < 17.2 -> "熱帶性低氣壓"
+    maxWind < 32.7 -> "輕度颱風"
+    maxWind < 51.0 -> "中度颱風"
+    else -> "強烈颱風"
+}
+
+/** 「查帕卡（CEMPAKA）」, or 「熱帶性低氣壓 TD35」 before it has a name. */
+internal fun cycloneName(cyclone: TropicalCyclone): String = when {
+    cyclone.name != null ->
+        cyclone.name + (cyclone.internationalName?.let { "（$it）" } ?: "")
+    cyclone.depressionNumber != null -> "熱帶性低氣壓 TD${cyclone.depressionNumber}"
+    else -> cyclone.internationalName ?: "熱帶氣旋"
+}
+
+private val compassNames = mapOf(
+    "N" to "北", "NNE" to "北北東", "NE" to "東北", "ENE" to "東北東",
+    "E" to "東", "ESE" to "東南東", "SE" to "東南", "SSE" to "南南東",
+    "S" to "南", "SSW" to "南南西", "SW" to "西南", "WSW" to "西南西",
+    "W" to "西", "WNW" to "西北西", "NW" to "西北", "NNW" to "北北西",
+)
+
+/** 「東北東」 for 「ENE」; an unknown code is shown as given. */
+internal fun compassName(code: String): String = compassNames[code.trim().uppercase()] ?: code
+
+/** 「北緯 28.9°、東經 149.9°」. */
+internal fun positionText(position: Coordinates): String {
+    val latitude = if (position.latitude >= 0) "北緯" else "南緯"
+    val longitude = if (position.longitude >= 0) "東經" else "西經"
+    return "$latitude %.1f°、$longitude %.1f°".format(kotlin.math.abs(position.latitude), kotlin.math.abs(position.longitude))
+}
+
+/** 「23°」, or 「—」 when the station gave no temperature. */
+internal fun briefTemperature(weather: BriefWeather): String =
+    weather.temperature?.let { "${it.roundToInt()}°" } ?: "—"
+
+/** 「最高 25°・最低 18°」, or null when the station gave neither. */
+internal fun briefRange(weather: BriefWeather): String? {
+    if (weather.high == null && weather.low == null) return null
+    fun degrees(value: Double?) = value?.let { "${it.roundToInt()}°" } ?: "—"
+    return "最高 ${degrees(weather.high)}・最低 ${degrees(weather.low)}"
+}
+
+/**
+ * The bottom line: how many alerts are in force, and when the reading was taken, so an old
+ * reading is not taken for a new one when the widget could not be refreshed.
+ */
+internal fun briefFooter(weather: BriefWeather): String = listOfNotNull(
+    weather.alerts?.takeIf { it > 0 }?.let { "特報 $it 則" },
+    weather.observedAt?.let { "${it.inTaiwan().format(clockFormat)} 觀測" },
+).joinToString("・")

@@ -1,14 +1,22 @@
 package tw.personal.cwaweather.ui
 
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.OffsetDateTime
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import tw.personal.cwaweather.data.Coordinates
+import tw.personal.cwaweather.data.CountyIntensity
+import tw.personal.cwaweather.data.CyclonePoint
+import tw.personal.cwaweather.data.Earthquake
 import tw.personal.cwaweather.data.Place
+import tw.personal.cwaweather.data.RainAmount
 import tw.personal.cwaweather.data.Station
+import tw.personal.cwaweather.data.SunTimes
+import tw.personal.cwaweather.data.TropicalCyclone
 
 class DisplayTest {
     private fun station(precipitation: Double? = null, trace: Boolean = false) = Station(
@@ -132,5 +140,63 @@ class DisplayTest {
         assertEquals("明天", dayName(today.plusDays(1), today))
         assertEquals("週四", dayName(today.plusDays(2), today))
         assertEquals("週日", dayName(today.plusDays(5), today))
+    }
+
+    @Test
+    fun sunTextLeavesOutAMissingTime() {
+        assertEquals("日出 06:26・日落 17:04", sunText(SunTimes(LocalTime.of(6, 26), LocalTime.of(17, 4))))
+        assertEquals("日落 17:04", sunText(SunTimes(null, LocalTime.of(17, 4))))
+    }
+
+    private fun quake(magnitude: Double?, depth: Double?) = Earthquake(
+        time = OffsetDateTime.parse("2026-12-02T12:32:19+08:00"),
+        area = "臺灣東部海域",
+        epicenter = "",
+        magnitude = magnitude,
+        depthKm = depth,
+        intensities = listOf(CountyIntensity("宜蘭縣", "4級"), CountyIntensity("花蓮縣", "3級")),
+        reportUrl = null,
+    )
+
+    @Test
+    fun earthquakeTextsLeaveOutWhatIsMissing() {
+        assertEquals("規模 4.5・深度 15.9 公里", earthquakeSizeText(quake(4.5, 15.9)))
+        assertEquals("規模 4.5", earthquakeSizeText(quake(4.5, null)))
+        assertEquals("宜蘭縣 4級、花蓮縣 3級", intensitiesText(quake(4.5, 15.9)))
+    }
+
+    @Test
+    fun rainAmountShowsTraceAndMissingReadings() {
+        assertEquals("1.5 mm", rainAmountText(RainAmount(1.5)))
+        assertEquals("微量", rainAmountText(RainAmount(null, trace = true)))
+        assertEquals("—", rainAmountText(RainAmount(null)))
+    }
+
+    @Test
+    fun cycloneStrengthFollowsCwaWindClasses() {
+        assertEquals("熱帶性低氣壓", cycloneStrength(17.1))
+        assertEquals("輕度颱風", cycloneStrength(17.2))
+        assertEquals("中度颱風", cycloneStrength(32.7))
+        assertEquals("強烈颱風", cycloneStrength(51.0))
+        assertNull(cycloneStrength(null))
+    }
+
+    @Test
+    fun cycloneNameUsesTheChineseNameOrTheDepressionNumber() {
+        val point = CyclonePoint(
+            OffsetDateTime.parse("2026-11-11T14:00:00+08:00"), Coordinates(28.9, 149.9),
+            null, null, null, null, null, null, null,
+        )
+        val named = TropicalCyclone("查帕卡", "CEMPAKA", "35", point, null, emptyList())
+        assertEquals("查帕卡（CEMPAKA）", cycloneName(named))
+        assertEquals("熱帶性低氣壓 TD36", cycloneName(named.copy(name = null, internationalName = null, depressionNumber = "36")))
+    }
+
+    @Test
+    fun compassAndPositionReadInChinese() {
+        assertEquals("東北東", compassName("ENE"))
+        assertEquals("北北西", compassName("nnw"))
+        assertEquals("XYZ", compassName("XYZ"))
+        assertEquals("北緯 28.9°、東經 149.9°", positionText(Coordinates(28.9, 149.9)))
     }
 }
