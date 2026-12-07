@@ -39,18 +39,10 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-    /** The notification choice waiting on the permission prompt. */
-    private var pendingNotifications: Pair<Boolean, String?>? = null
+    // The choice waiting on this prompt is held by the ViewModel, so a rotation does not lose it.
     private val notificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            val (alerts, threshold) = pendingNotifications ?: return@registerForActivityResult
-            pendingNotifications = null
-            if (granted) {
-                viewModel.setNotifications(alerts, threshold)
-            } else {
-                viewModel.setShowNotificationSettings(false)
-                viewModel.showMessage("沒有通知權限，所以沒有開啟通知；之後要用，可以到系統設定開啟這個 App 的通知權限。")
-            }
+            viewModel.notificationPermissionResult(granted)
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -124,7 +116,7 @@ class MainActivity : ComponentActivity() {
         if (turningOn && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
-            pendingNotifications = alerts to quakeThreshold
+            viewModel.holdNotificationsForPermission(alerts, quakeThreshold)
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
             return
         }

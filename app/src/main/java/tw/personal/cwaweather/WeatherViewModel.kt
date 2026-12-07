@@ -1,8 +1,10 @@
 package tw.personal.cwaweather
 
 import androidx.glance.appwidget.updateAll
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
@@ -72,6 +74,8 @@ class WeatherViewModel(
     private val clock: () -> Long = System::currentTimeMillis,
     /** Hands each loaded screen to the home screen widget, which then needs no request of its own. */
     private val publishWidget: suspend (WeatherSnapshot) -> Unit = {},
+    /** Outlives a recreated activity and a killed process, which the permission prompt can cause. */
+    private val savedState: SavedStateHandle,
 ) : ViewModel() {
     private val state = MutableStateFlow(
         WeatherUiState(
@@ -176,6 +180,32 @@ class WeatherViewModel(
     }
 
     fun setShowNotificationSettings(show: Boolean) = state.update { it.copy(showNotificationSettings = show) }
+
+    /**
+     * Keeps a notification choice while the permission prompt is open. The activity can be
+     * recreated meanwhile (the screen rotated, or the process ended), so it is not kept there.
+     */
+    fun holdNotificationsForPermission(alerts: Boolean, quakeThreshold: String?) {
+        savedState[KEY_PENDING] = true
+        savedState[KEY_PENDING_ALERTS] = alerts
+        savedState[KEY_PENDING_THRESHOLD] = quakeThreshold
+    }
+
+    /** Applies the held choice if the permission was granted, and drops it either way. */
+    fun notificationPermissionResult(granted: Boolean) {
+        if (savedState.get<Boolean>(KEY_PENDING) != true) return
+        val alerts = savedState.get<Boolean>(KEY_PENDING_ALERTS) ?: false
+        val threshold = savedState.get<String>(KEY_PENDING_THRESHOLD)
+        savedState.remove<Boolean>(KEY_PENDING)
+        savedState.remove<Boolean>(KEY_PENDING_ALERTS)
+        savedState.remove<String>(KEY_PENDING_THRESHOLD)
+        if (granted) {
+            setNotifications(alerts, threshold)
+        } else {
+            setShowNotificationSettings(false)
+            showMessage("沒有通知權限，所以沒有開啟通知；之後要用，可以到系統設定開啟這個 App 的通知權限。")
+        }
+    }
 
     /** Callers must already hold the notification permission when turning anything on. */
     fun setNotifications(alerts: Boolean, quakeThreshold: String?) {
@@ -348,6 +378,10 @@ class WeatherViewModel(
     }
 
     companion object {
+        private const val KEY_PENDING = "pending_notifications"
+        private const val KEY_PENDING_ALERTS = "pending_alerts"
+        private const val KEY_PENDING_THRESHOLD = "pending_quake_threshold"
+
         val Factory = viewModelFactory {
             initializer {
                 val application = checkNotNull(this[APPLICATION_KEY])
@@ -365,6 +399,7 @@ class WeatherViewModel(
                             WeatherWidget().updateAll(application)
                         }
                     },
+                    savedState = createSavedStateHandle(),
                 )
             }
         }

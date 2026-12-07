@@ -1,6 +1,7 @@
 package tw.personal.cwaweather
 
 import java.io.IOException
+import androidx.lifecycle.SavedStateHandle
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -86,6 +87,8 @@ class WeatherViewModelTest {
     private val scheduled = mutableListOf<Boolean>()
     private val published = mutableListOf<Place>()
 
+    private var savedState = SavedStateHandle()
+
     private fun viewModel() = WeatherViewModel(
         credentials,
         source,
@@ -95,6 +98,7 @@ class WeatherViewModelTest {
         scheduleChecks = { scheduled += it },
         clock = { 1_000L },
         publishWidget = { published += it.place },
+        savedState = savedState,
     )
 
     @Before
@@ -421,7 +425,10 @@ class WeatherViewModelTest {
         CredentialStore(credentialPrefs, cipher).save("KEY")
         cipher.decryptFails = true
         val credentials = CredentialStore(credentialPrefs, cipher)
-        val viewModel = WeatherViewModel(credentials, source, places, LocationProvider { location() }, notifications, { })
+        val viewModel = WeatherViewModel(
+            credentials, source, places, LocationProvider { location() }, notifications, { },
+            savedState = SavedStateHandle(),
+        )
 
         assertFalse(viewModel.hasApiKey())
         viewModel.askForMissingKey()
@@ -637,5 +644,51 @@ class WeatherViewModelTest {
         val state = viewModel.uiState.value
         assertFalse(state.showOverview)
         assertEquals(kaohsiung, state.place)
+    }
+
+    @Test
+    fun aChoiceHeldForThePermissionIsAppliedOnceGranted() {
+        val viewModel = viewModel()
+        viewModel.setShowNotificationSettings(true)
+        viewModel.holdNotificationsForPermission(alerts = true, quakeThreshold = "4級")
+        assertFalse(notifications.alertsEnabled)
+
+        viewModel.notificationPermissionResult(granted = true)
+
+        assertTrue(notifications.alertsEnabled)
+        assertEquals("4級", notifications.quakeThreshold)
+        assertEquals(listOf(true), scheduled)
+        assertTrue(viewModel.uiState.value.showNotificationSettings)
+    }
+
+    @Test
+    fun aHeldChoiceSurvivesTheProcessEndingDuringThePrompt() {
+        viewModel().holdNotificationsForPermission(alerts = false, quakeThreshold = "3級")
+        // A new ViewModel restored from the same saved state, as after the system ended the process.
+        savedState = SavedStateHandle(savedState.keys().associateWith { savedState.get<Any>(it) })
+
+        viewModel().notificationPermissionResult(granted = true)
+
+        assertFalse(notifications.alertsEnabled)
+        assertEquals("3級", notifications.quakeThreshold)
+    }
+
+    @Test
+    fun aRefusedPermissionDropsTheChoiceAndSaysWhy() {
+        val viewModel = viewModel()
+        viewModel.setShowNotificationSettings(true)
+        viewModel.holdNotificationsForPermission(alerts = true, quakeThreshold = null)
+
+        viewModel.notificationPermissionResult(granted = false)
+
+        assertFalse(notifications.alertsEnabled)
+        assertEquals(emptyList<Boolean>(), scheduled)
+        val state = viewModel.uiState.value
+        assertFalse(state.showNotificationSettings)
+        assertTrue(state.message!!.contains("沒有通知權限"))
+
+        // Nothing is left held, so a later result changes nothing.
+        viewModel.notificationPermissionResult(granted = true)
+        assertFalse(notifications.alertsEnabled)
     }
 }
