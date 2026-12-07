@@ -20,7 +20,7 @@ class WeatherRepository(
     private val rainGauges: RainGaugeStore,
     private val now: () -> OffsetDateTime = OffsetDateTime::now,
     private val clock: () -> Long = System::currentTimeMillis,
-) : WeatherSource, WarningSource, WidgetSource {
+) : WeatherSource, WarningSource {
     override suspend fun verifyKey(candidate: String) = verify(candidate)
 
     override suspend fun loadForPlace(place: Place, refresh: Boolean): WeatherSnapshot =
@@ -47,11 +47,13 @@ class WeatherRepository(
     }
 
     /**
-     * Only the observation and the county's alert list, without forecasts, so that refreshing
-     * the widget costs as little as it can. The town's kept position stands in for the forecast's.
+     * Only the observation and the county's alert list, without forecasts, so that the widget
+     * and the favorites overview cost as little as they can. The observation lists cover the
+     * whole country, so places loaded one after another share one download. The town's kept
+     * position stands in for the forecast's.
      */
-    override suspend fun widgetWeather(place: Place): WidgetWeather = withContext(Dispatchers.IO) {
-        val load = Load(refresh = false)
+    override suspend fun briefWeather(place: Place, refresh: Boolean): BriefWeather = withContext(Dispatchers.IO) {
+        val load = Load(refresh)
         coroutineScope {
             val current = async { currentForPlace(place, load, CompletableDeferred(townPositions[place])) }
             // The list names the alerts; their full text (W-C0033-002) is not needed to count them.
@@ -59,7 +61,7 @@ class WeatherRepository(
                 optional { parseAlerts(load.fetch("W-C0033-001"), JsonObject(emptyMap()), place.county, now()).size }
             }
             val station = current.await()?.station
-            WidgetWeather(
+            BriefWeather(
                 place = place,
                 temperature = station?.temperature,
                 weather = station?.weather,
@@ -119,6 +121,13 @@ class WeatherRepository(
             val alerts = async { alerts(place.county, load) }
             val sun = async { optional { sunTimes(place.county, load) } }
             val earthquakes = async { optional { earthquakesIn(place.county, load).take(EARTHQUAKES_SHOWN) } }
+            val cyclones = async {
+                optional { activeCyclones(load) }?.let { list ->
+                    val from = device ?: townCoordinates.await()
+                    list.map { it.copy(distanceKm = from?.let { point -> distanceTo(point, it.latest.position) }) }
+                        .sortedBy { it.distanceKm ?: Double.MAX_VALUE }
+                }
+            }
             // Waits for the observation, since it reads the same station's gauge where it can.
             val rainfall = async {
                 observation.await().getOrNull()?.let { current ->
@@ -145,6 +154,7 @@ class WeatherRepository(
                 sun = sun.await(),
                 earthquakes = earthquakes.await(),
                 rainfall = rainfall.await(),
+                cyclones = cyclones.await(),
             )
         }
 
@@ -242,6 +252,16 @@ class WeatherRepository(
         null
     }
 
+    /** Cyclones whose latest analysis is recent; the list can hold one that ended long ago. */
+    private suspend fun activeCyclones(load: Load): List<TropicalCyclone> {
+        val cutoff = now().minusHours(CYCLONE_MAX_AGE_HOURS)
+        return parseTropicalCyclones(load.fetch(CYCLONE_DATASET, freshMillis = CYCLONES_FRESH_MILLIS))
+            .filter { it.latest.time.isAfter(cutoff) }
+    }
+
+    private fun distanceTo(from: Coordinates, to: Coordinates) =
+        distanceKm(from.latitude, from.longitude, to.latitude, to.longitude)
+
     private suspend fun sunTimes(county: String, load: Load): SunTimes? {
         val today = now().inTaiwan().toLocalDate()
         // The times for a day never change, so a copy saved earlier that day is as good as a new one.
@@ -332,6 +352,15 @@ class WeatherRepository(
         private const val EARTHQUAKES_SHOWN = 3
 
         private const val RAIN_DATASET = "O-A0002-001"
+
+        private const val CYCLONE_DATASET = "W-C0034-005"
+
+        // CWA analyses an active cyclone every 3 to 6 hours. One not analysed for a day has ended,
+        // even if the list still holds it (on 2026-12-07 it held one last analysed on 11-11).
+        private const val CYCLONE_MAX_AGE_HOURS = 24L
+
+        // One list for the whole region, shared between places like the earthquake lists.
+        private const val CYCLONES_FRESH_MILLIS = 5L * 60 * 1000
         private const val DAY_MILLIS = 24L * 60 * 60 * 1000
 
         // New gauges are picked up within a month; a gauge gone missing forces a new list, but

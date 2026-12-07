@@ -6,7 +6,7 @@ class LocationUnavailableException : Exception()
 data class Coordinates(val latitude: Double, val longitude: Double)
 
 /** What the screen state holder needs from the data layer. */
-interface WeatherSource {
+interface WeatherSource : BriefWeatherSource {
     /** Throws if CWA rejects the key or cannot be reached. Never answered from the cache. */
     suspend fun verifyKey(candidate: String)
 
@@ -33,7 +33,8 @@ interface WarningSource {
     suspend fun earthquakes(county: String): List<Earthquake>
 }
 
-/** What the home screen widget needs: the current weather and whether alerts are in force, and nothing more. */
-fun interface WidgetSource {
-    suspend fun widgetWeather(place: Place): WidgetWeather
+/** The current weather and whether alerts are in force, and nothing more. */
+fun interface BriefWeatherSource {
+    /** With [refresh], CWA is asked even if a copy was saved moments ago. */
+    suspend fun briefWeather(place: Place, refresh: Boolean): BriefWeather
 }

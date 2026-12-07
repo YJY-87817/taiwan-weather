@@ -7,7 +7,7 @@ import org.junit.Test
 
 class WidgetStoreTest {
     private val prefs = FakeSharedPreferences()
-    private val weather = WidgetWeather(
+    private val weather = BriefWeather(
         place = Place("臺北市", "中正區"),
         temperature = 23.4,
         weather = "多雲",
@@ -39,6 +39,6 @@ class WidgetStoreTest {
     @Test
     fun aScreenWithoutCurrentWeatherIsNotForTheWidget() {
         val snapshot = WeatherSnapshot(Place("臺北市", "中正區"), null, emptyList(), emptyList(), null, null)
-        assertNull(widgetWeatherFrom(snapshot))
+        assertNull(briefWeatherFrom(snapshot))
     }
 }

@@ -235,4 +235,24 @@ class CwaParsersTest {
         assertEquals(RainAmount(12.5), rain.past24Hours)
         assertEquals(RainAmount(null), rain.past3Days)
     }
+
+    @Test
+    fun tropicalCyclonesReadTheLatestAnalysisAndTheForecast() {
+        val cyclone = parseTropicalCyclones(fixture("typhoon.json")).single()
+        assertEquals("查帕卡", cyclone.name)
+        assertEquals("CEMPAKA", cyclone.internationalName)
+        assertEquals(OffsetDateTime.parse("2026-11-11T14:00:00+08:00"), cyclone.latest.time)
+        assertEquals(Coordinates(28.9, 149.9), cyclone.latest.position)
+        assertEquals(30.0, cyclone.latest.maxWind!!, 0.01)
+        assertEquals(150.0, cyclone.latest.galeRadius!!, 0.01)
+        assertEquals("ENE", cyclone.latest.movingDirection)
+        assertEquals("以每小時69公里速度，向東北東進行", cyclone.movement)
+
+        assertEquals(
+            listOf(OffsetDateTime.parse("2026-11-11T20:00:00+08:00"), OffsetDateTime.parse("2026-11-12T02:00:00+08:00")),
+            cyclone.forecasts.map { it.time },
+        )
+        assertNull(cyclone.forecasts[0].note)
+        assertEquals("變性為溫帶氣旋", cyclone.forecasts[1].note)
+    }
 }

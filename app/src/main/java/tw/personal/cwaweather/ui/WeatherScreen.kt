@@ -81,6 +81,7 @@ import tw.personal.cwaweather.data.Place
 import tw.personal.cwaweather.data.Rainfall
 import tw.personal.cwaweather.data.SunTimes
 import tw.personal.cwaweather.data.TAIWAN_OFFSET
+import tw.personal.cwaweather.data.TropicalCyclone
 import tw.personal.cwaweather.data.WeatherAlert
 import tw.personal.cwaweather.data.inTaiwan
 import tw.personal.cwaweather.data.intensityRank
@@ -107,6 +108,10 @@ fun WeatherScreen(
     loadTowns: suspend (String) -> Result<List<String>>,
     onShowNotificationSettings: (Boolean) -> Unit,
     onChangeNotifications: (alerts: Boolean, quakeThreshold: String?) -> Unit,
+    onOpenOverview: () -> Unit,
+    onCloseOverview: () -> Unit,
+    onRefreshOverview: () -> Unit,
+    onSelectFromOverview: (Place) -> Unit,
 ) {
     // The first run has no key, so the whole screen explains how to get one.
     if (!state.hasApiKey) {
@@ -120,6 +125,17 @@ fun WeatherScreen(
         return
     }
 
+    if (state.showOverview) {
+        FavoritesOverview(
+            rows = state.overview,
+            loading = state.overviewLoading,
+            onBack = onCloseOverview,
+            onRefresh = onRefreshOverview,
+            onSelect = onSelectFromOverview,
+        )
+        return
+    }
+
     val snapshot = state.snapshot
     Scaffold(
         topBar = {
@@ -127,6 +143,9 @@ fun WeatherScreen(
                 TopAppBar(
                     title = { PlaceTitle(state.place, onClick = { onShowPicker(true) }) },
                     actions = {
+                        IconButton(onClick = onOpenOverview) {
+                            Icon(AppIcons.List, contentDescription = "收藏地點總覽", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                         state.place?.let { place ->
                             val favorite = place in state.favorites
                             IconButton(onClick = { onToggleFavorite(place) }) {
@@ -182,6 +201,7 @@ fun WeatherScreen(
             }
             if (snapshot != null) {
                 item { AlertsSection(snapshot.alerts) }
+                snapshot.cyclones?.forEach { cyclone -> item { CycloneCard(cyclone, snapshot.place) } }
                 val current = snapshot.current
                 val hourly = snapshot.hourly
                 val daily = snapshot.daily
@@ -722,7 +742,7 @@ private fun StationLine(current: CurrentWeather, place: Place) {
 }
 
 @Composable
-private fun WeatherIcon(text: String?, night: Boolean, size: Dp = 24.dp) {
+internal fun WeatherIcon(text: String?, night: Boolean, size: Dp = 24.dp) {
     val kind = weatherKind(text) ?: return Spacer(Modifier.size(size))
     val colors = MaterialTheme.colorScheme
     val warm = LocalWeatherColors.current.warm
@@ -1004,5 +1024,78 @@ private fun EarthquakeDetail(quake: Earthquake) {
                 contentPadding = PaddingValues(horizontal = 0.dp),
             ) { Text("在氣象署網站查看報告") }
         }
+    }
+}
+
+/** Shown only while a cyclone is being tracked; its forecast opens below. */
+@Composable
+private fun CycloneCard(cyclone: TropicalCyclone, place: Place) {
+    var open by rememberSaveable(cyclone.name, cyclone.depressionNumber) { mutableStateOf(false) }
+    val latest = cyclone.latest
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = colors.secondaryContainer,
+        contentColor = colors.onSecondaryContainer,
+    ) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(AppIcons.Wind, contentDescription = null, modifier = Modifier.size(22.dp))
+                Text(
+                    cycloneName(cyclone),
+                    modifier = Modifier.weight(1f).semantics { heading() },
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+                cycloneStrength(latest.maxWind)?.let { StatusChip(it, colors.surface) }
+            }
+            cyclone.distanceKm?.let {
+                Text("中心距離${place.county}${place.town}約 ${"%,d".format(it.roundToInt())} 公里", style = MaterialTheme.typography.bodyLarge)
+            }
+            val body = MaterialTheme.typography.bodyMedium
+            Text("${latest.time.inTaiwan().format(observedFormat)} 中心位置 ${positionText(latest.position)}", style = body)
+            listOfNotNull(
+                latest.maxWind?.let { "近中心最大風速 ${it.roundToInt()} m/s" },
+                latest.maxGust?.let { "瞬間 ${it.roundToInt()} m/s" },
+                latest.pressure?.let { "氣壓 ${it.roundToInt()} hPa" },
+            ).takeIf { it.isNotEmpty() }?.let { Text(it.joinToString("・"), style = body) }
+            latest.galeRadius?.let { Text("七級風暴風半徑 ${it.roundToInt()} 公里", style = body) }
+            (cyclone.movement ?: latest.movingDirection?.let { "向${compassName(it)}移動" })?.let { Text(it, style = body) }
+            if (cyclone.forecasts.isNotEmpty()) {
+                TextButton(onClick = { open = !open }, contentPadding = PaddingValues(horizontal = 0.dp)) {
+                    Text(if (open) "收合預報" else "預報路徑（${cyclone.forecasts.size} 個時間點）")
+                }
+            }
+            if (open) CycloneForecastTable(cyclone)
+        }
+    }
+}
+
+@Composable
+private fun CycloneForecastTable(cyclone: TropicalCyclone) {
+    val small = MaterialTheme.typography.bodySmall
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row {
+            listOf("時間" to 0.9f, "中心位置" to 1.6f, "風速" to 0.7f, "移動" to 1f).forEach { (title, weight) ->
+                Text(title, Modifier.weight(weight), style = small, fontWeight = FontWeight.Bold)
+            }
+        }
+        cyclone.forecasts.forEach { point ->
+            Row {
+                Text(point.time.inTaiwan().format(observedFormat), Modifier.weight(0.9f), style = small)
+                Text(positionText(point.position), Modifier.weight(1.6f), style = small)
+                Text(point.maxWind?.let { "${it.roundToInt()} m/s" } ?: "—", Modifier.weight(0.7f), style = small)
+                Text(
+                    listOfNotNull(
+                        point.movingDirection?.let(::compassName),
+                        point.movingSpeed?.let { "${it.roundToInt()} km/h" },
+                    ).joinToString(" ").ifEmpty { "—" },
+                    Modifier.weight(1f),
+                    style = small,
+                )
+            }
+            point.note?.let { Text(it, style = small, fontWeight = FontWeight.Medium) }
+        }
+        Text("預報位置有誤差，請以氣象署發布的颱風消息為準。", style = small)
     }
 }

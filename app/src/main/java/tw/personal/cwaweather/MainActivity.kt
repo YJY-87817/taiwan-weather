@@ -89,6 +89,10 @@ class MainActivity : ComponentActivity() {
                     loadTowns = viewModel::towns,
                     onShowNotificationSettings = viewModel::setShowNotificationSettings,
                     onChangeNotifications = ::changeNotifications,
+                    onOpenOverview = viewModel::openOverview,
+                    onCloseOverview = viewModel::closeOverview,
+                    onRefreshOverview = viewModel::refreshOverview,
+                    onSelectFromOverview = viewModel::selectFromOverview,
                 )
             }
         }

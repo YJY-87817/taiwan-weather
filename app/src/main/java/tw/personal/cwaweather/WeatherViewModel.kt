@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import retrofit2.HttpException
 import tw.personal.cwaweather.background.WeatherCheckWorker
+import tw.personal.cwaweather.data.BriefWeather
 import tw.personal.cwaweather.data.CredentialStore
 import tw.personal.cwaweather.data.FusedLocationProvider
 import tw.personal.cwaweather.data.KeyStorageException
@@ -29,8 +30,11 @@ import tw.personal.cwaweather.data.WeatherRepository
 import tw.personal.cwaweather.data.WeatherSnapshot
 import tw.personal.cwaweather.data.WeatherSource
 import tw.personal.cwaweather.data.WidgetStore
-import tw.personal.cwaweather.data.widgetWeatherFrom
+import tw.personal.cwaweather.data.briefWeatherFrom
 import tw.personal.cwaweather.widget.WeatherWidget
+
+/** One favorite on the overview page. [weather] stays from an earlier read when a new one fails. */
+data class OverviewRow(val place: Place, val weather: BriefWeather? = null, val failed: Boolean = false)
 
 data class WeatherUiState(
     val loading: Boolean = false,
@@ -52,6 +56,9 @@ data class WeatherUiState(
     val showNotificationSettings: Boolean = false,
     /** The place background checks are for: the one the app last showed. */
     val lastShown: Place? = null,
+    val showOverview: Boolean = false,
+    val overview: List<OverviewRow> = emptyList(),
+    val overviewLoading: Boolean = false,
 )
 
 class WeatherViewModel(
@@ -76,6 +83,7 @@ class WeatherViewModel(
         ),
     )
     private var loadJob: Job? = null
+    private var overviewJob: Job? = null
 
     /** What the screen showed after the last load that worked, to go back to when a later one fails. */
     private var lastLoaded: WeatherUiState? = null
@@ -108,6 +116,64 @@ class WeatherViewModel(
     fun clearKeyError() = state.update { it.copy(keyError = null) }
 
     fun setShowPicker(show: Boolean) = state.update { it.copy(showPicker = show) }
+
+    fun openOverview() {
+        state.update { it.copy(showOverview = true) }
+        loadOverview(refresh = false)
+    }
+
+    fun closeOverview() {
+        overviewJob?.cancel()
+        state.update { it.copy(showOverview = false, overviewLoading = false) }
+    }
+
+    fun refreshOverview() = loadOverview(refresh = true)
+
+    fun selectFromOverview(place: Place) {
+        closeOverview()
+        selectPlace(place)
+    }
+
+    /**
+     * Reads the favorites one after another, so the first download of the country's observation
+     * lists is shared by the rest. On refresh only the first asks CWA again; the others then
+     * reuse what it just downloaded.
+     */
+    private fun loadOverview(refresh: Boolean) {
+        overviewJob?.cancel()
+        val favorites = places.favorites
+        state.update { current ->
+            current.copy(
+                overviewLoading = favorites.isNotEmpty(),
+                overview = favorites.map { place ->
+                    current.overview.firstOrNull { it.place == place }?.copy(failed = false) ?: OverviewRow(place)
+                },
+            )
+        }
+        overviewJob = viewModelScope.launch {
+            favorites.forEachIndexed { index, place ->
+                val weather = try {
+                    repository.briefWeather(place, refresh = refresh && index == 0)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    null
+                }
+                state.update { current ->
+                    current.copy(
+                        overview = current.overview.map { row ->
+                            when {
+                                row.place != place -> row
+                                weather != null -> OverviewRow(place, weather)
+                                else -> row.copy(failed = true)
+                            }
+                        },
+                    )
+                }
+            }
+            state.update { it.copy(overviewLoading = false) }
+        }
+    }
 
     fun setShowNotificationSettings(show: Boolean) = state.update { it.copy(showNotificationSettings = show) }
 
@@ -294,7 +360,7 @@ class WeatherViewModel(
                     notifications = NotificationSettings(application),
                     scheduleChecks = { enabled -> WeatherCheckWorker.schedule(application, enabled) },
                     publishWidget = { snapshot ->
-                        widgetWeatherFrom(snapshot)?.let { weather ->
+                        briefWeatherFrom(snapshot)?.let { weather ->
                             WidgetStore(application).save(weather)
                             WeatherWidget().updateAll(application)
                         }

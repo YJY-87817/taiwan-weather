@@ -281,3 +281,48 @@ fun parseRainfall(root: JsonObject, stationId: String): Rainfall? {
         past3Days = amount("Past3days"),
     )
 }
+
+private fun JsonElement?.chinese(key: String): String? =
+    list(key).firstOrNull { it.text("lang") == "zh-hant" }.text("value")
+
+private fun cyclonePoint(fix: JsonElement, time: OffsetDateTime): CyclonePoint? {
+    val latitude = fix.number("CoordinateLatitude") ?: return null
+    val longitude = fix.number("CoordinateLongitude") ?: return null
+    return CyclonePoint(
+        time = time,
+        position = Coordinates(latitude, longitude),
+        maxWind = fix.number("MaxWindSpeed"),
+        maxGust = fix.number("MaxGustSpeed"),
+        pressure = fix.number("Pressure"),
+        movingSpeed = fix.number("MovingSpeed"),
+        movingDirection = fix.text("MovingDirection"),
+        galeRadius = fix.obj("Circle15ms").number("Radius"),
+        note = fix.chinese("StateTransfer"),
+    )
+}
+
+/**
+ * Every tropical cyclone in a W-C0034-005 response, with its latest analysis and its forecasts.
+ * The response can still hold one that ended weeks ago, so callers check the latest analysis time.
+ */
+fun parseTropicalCyclones(root: JsonObject): List<TropicalCyclone> =
+    root.obj("records").obj("TropicalCyclones").list("TropicalCyclone").mapNotNull { item ->
+        val fixes = item.obj("AnalysisData").list("Fix")
+            .mapNotNull { fix -> parseTime(fix.text("DateTime"))?.let { time -> fix to time } }
+            .sortedBy { it.second }
+        val (latestFix, latestTime) = fixes.lastOrNull() ?: return@mapNotNull null
+        val latest = cyclonePoint(latestFix, latestTime) ?: return@mapNotNull null
+        val forecasts = item.obj("ForecastData").list("Fix").mapNotNull { fix ->
+            val start = parseTime(fix.text("InitialTime")) ?: return@mapNotNull null
+            val hours = fix.number("ForecastHour")?.toLong() ?: return@mapNotNull null
+            cyclonePoint(fix, start.plusHours(hours))
+        }.sortedBy { it.time }
+        TropicalCyclone(
+            name = item.text("CwaTyphoonName")?.trim(),
+            internationalName = item.text("TyphoonName")?.trim(),
+            depressionNumber = item.text("CwaTdNo")?.trim(),
+            latest = latest,
+            movement = latestFix.chinese("MovingPrediction"),
+            forecasts = forecasts,
+        )
+    }

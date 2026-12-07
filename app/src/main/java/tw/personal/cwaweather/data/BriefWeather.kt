@@ -5,8 +5,8 @@ import android.content.SharedPreferences
 import androidx.core.content.edit
 import java.time.OffsetDateTime
 
-/** What the home screen widget shows: the current weather at the place the app last showed. */
-data class WidgetWeather(
+/** A place's current weather in brief, for the home screen widget and the favorites overview. */
+data class BriefWeather(
     val place: Place,
     val temperature: Double?,
     val weather: String?,
@@ -17,10 +17,10 @@ data class WidgetWeather(
     val observedAt: OffsetDateTime?,
 )
 
-/** The widget's data from a screen the app has just loaded, or null when it has no current weather to show. */
-fun widgetWeatherFrom(snapshot: WeatherSnapshot): WidgetWeather? {
+/** The brief weather in a screen the app has just loaded, or null when it has no current weather to show. */
+fun briefWeatherFrom(snapshot: WeatherSnapshot): BriefWeather? {
     val station = snapshot.current?.station ?: return null
-    return WidgetWeather(
+    return BriefWeather(
         place = snapshot.place,
         temperature = station.temperature,
         weather = station.weather,
@@ -35,11 +35,11 @@ fun widgetWeatherFrom(snapshot: WeatherSnapshot): WidgetWeather? {
 class WidgetStore(private val prefs: SharedPreferences) {
     constructor(context: Context) : this(context.getSharedPreferences("widget", Context.MODE_PRIVATE))
 
-    fun read(): WidgetWeather? {
+    fun read(): BriefWeather? {
         val county = prefs.getString(KEY_COUNTY, null) ?: return null
         val town = prefs.getString(KEY_TOWN, null) ?: return null
         fun double(key: String) = prefs.getString(key, null)?.toDoubleOrNull()
-        return WidgetWeather(
+        return BriefWeather(
             place = Place(county, town),
             temperature = double(KEY_TEMPERATURE),
             weather = prefs.getString(KEY_WEATHER, null),
@@ -50,7 +50,7 @@ class WidgetStore(private val prefs: SharedPreferences) {
         )
     }
 
-    fun save(weather: WidgetWeather) = prefs.edit {
+    fun save(weather: BriefWeather) = prefs.edit {
         putString(KEY_COUNTY, weather.place.county)
         putString(KEY_TOWN, weather.place.town)
         putString(KEY_TEMPERATURE, weather.temperature?.toString())

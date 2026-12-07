@@ -15,10 +15,10 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
+import tw.personal.cwaweather.data.BriefWeatherSource
 import tw.personal.cwaweather.data.CredentialStore
 import tw.personal.cwaweather.data.PlaceStore
 import tw.personal.cwaweather.data.WeatherRepository
-import tw.personal.cwaweather.data.WidgetSource
 import tw.personal.cwaweather.data.WidgetStore
 
 /** Reads the current weather for the widget and redraws it. */
@@ -71,10 +71,10 @@ class WidgetUpdateWorker(context: Context, params: WorkerParameters) : Coroutine
  * Saves the current weather at the place the app last showed. A failed read keeps what was
  * saved, whose observation time on the widget then shows how old it is.
  */
-internal suspend fun refreshWidgetData(source: WidgetSource, places: PlaceStore, store: WidgetStore) {
+internal suspend fun refreshWidgetData(source: BriefWeatherSource, places: PlaceStore, store: WidgetStore) {
     val place = places.lastShown ?: return
     try {
-        store.save(source.widgetWeather(place))
+        store.save(source.briefWeather(place, refresh = false))
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {

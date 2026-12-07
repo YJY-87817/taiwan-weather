@@ -20,6 +20,7 @@ import org.junit.Before
 import org.junit.Test
 import retrofit2.HttpException
 import retrofit2.Response
+import tw.personal.cwaweather.data.BriefWeather
 import tw.personal.cwaweather.data.Coordinates
 import tw.personal.cwaweather.data.CredentialStore
 import tw.personal.cwaweather.data.FakeCipher
@@ -64,6 +65,13 @@ class WeatherViewModelTest {
             return atCoordinates(latitude, longitude)
         }
         override suspend fun towns(county: String) = townsOf(county)
+
+        var brief: suspend (Place) -> BriefWeather = { BriefWeather(it, 20.0, "晴", null, null, 0, null) }
+        val briefLoads = mutableListOf<Pair<Place, Boolean>>()
+        override suspend fun briefWeather(place: Place, refresh: Boolean): BriefWeather {
+            briefLoads += place to refresh
+            return brief(place)
+        }
     }
 
     private val source = FakeSource()
@@ -576,5 +584,58 @@ class WeatherViewModelTest {
         viewModel.selectPlace(kaohsiung)
 
         assertEquals(listOf(taipei), published)
+    }
+
+    @Test
+    fun overviewReadsEachFavoriteInOrder() {
+        places.favorites = listOf(taipei, kaohsiung)
+        val viewModel = viewModel()
+        viewModel.openOverview()
+
+        val state = viewModel.uiState.value
+        assertTrue(state.showOverview)
+        assertFalse(state.overviewLoading)
+        assertEquals(listOf(taipei, kaohsiung), state.overview.map { it.place })
+        assertEquals(listOf(20.0, 20.0), state.overview.map { it.weather?.temperature })
+        assertEquals(listOf(taipei to false, kaohsiung to false), source.briefLoads)
+    }
+
+    @Test
+    fun overviewRefreshAsksCwaOnlyForTheFirstFavorite() {
+        places.favorites = listOf(taipei, kaohsiung)
+        val viewModel = viewModel()
+        viewModel.openOverview()
+        source.briefLoads.clear()
+        viewModel.refreshOverview()
+
+        assertEquals(listOf(taipei to true, kaohsiung to false), source.briefLoads)
+    }
+
+    @Test
+    fun aFavoriteThatFailsKeepsItsEarlierReadingMarkedAsFailed() {
+        places.favorites = listOf(taipei, kaohsiung)
+        val viewModel = viewModel()
+        viewModel.openOverview()
+        source.brief = { if (it == kaohsiung) throw IOException("down") else BriefWeather(it, 21.0, "晴", null, null, 0, null) }
+        viewModel.refreshOverview()
+
+        val (first, second) = viewModel.uiState.value.overview
+        assertEquals(21.0, first.weather?.temperature)
+        assertFalse(first.failed)
+        assertEquals(20.0, second.weather?.temperature)
+        assertTrue(second.failed)
+    }
+
+    @Test
+    fun choosingFromTheOverviewClosesItAndShowsThatPlace() {
+        places.favorites = listOf(kaohsiung)
+        source.forPlace = { snapshot(it) }
+        val viewModel = viewModel()
+        viewModel.openOverview()
+        viewModel.selectFromOverview(kaohsiung)
+
+        val state = viewModel.uiState.value
+        assertFalse(state.showOverview)
+        assertEquals(kaohsiung, state.place)
     }
 }

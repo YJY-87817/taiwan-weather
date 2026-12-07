@@ -93,6 +93,7 @@ class WeatherRepositoryTest {
             call.dataset == "E-A0015-001" -> fixture("earthquakes_significant.json")
             call.dataset == "E-A0016-001" -> fixture("earthquakes_local.json")
             call.dataset == "O-A0002-001" -> gaugeResponse(call.query["StationId"])
+            call.dataset == "W-C0034-005" -> fixture("typhoon.json")
             call.dataset in threeDayDatasets -> fixture("hourly.json")
             else -> fixture("daily.json")
         }
@@ -103,6 +104,7 @@ class WeatherRepositoryTest {
         verify: suspend (String) -> Unit = {},
         townPositions: TownPositionStore = TownPositionStore(FakeSharedPreferences()),
         rainGauges: RainGaugeStore = gaugeStore(),
+        at: OffsetDateTime = now,
     ) = WeatherRepository(
         // Ten minutes ahead of the files' real timestamps, so every load asks the API again.
         source = CachedSource(
@@ -113,7 +115,7 @@ class WeatherRepositoryTest {
         verify = verify,
         townPositions = townPositions,
         rainGauges = rainGauges,
-        now = { now },
+        now = { at },
     )
 
     @Test
@@ -255,9 +257,9 @@ class WeatherRepositoryTest {
     }
 
     @Test
-    fun widgetWeatherAsksOnlyForTheObservationAndTheAlertList() = runBlocking {
+    fun briefWeatherAsksOnlyForTheObservationAndTheAlertList() = runBlocking {
         val api = api(synoptic = stationsJson("新北市", "新店區", 24.96, 121.51))
-        val weather = repository(api).widgetWeather(newTaipeiXindian)
+        val weather = repository(api).briefWeather(newTaipeiXindian, refresh = false)
 
         assertEquals(newTaipeiXindian, weather.place)
         assertEquals(24.5, weather.temperature)
@@ -267,12 +269,39 @@ class WeatherRepositoryTest {
     }
 
     @Test
-    fun widgetWeatherStillShowsTheTemperatureWhenAlertsCannotBeRead() = runBlocking {
+    fun briefWeatherStillShowsTheTemperatureWhenAlertsCannotBeRead() = runBlocking {
         val api = api(override = failing("W-C0033-001"))
-        val weather = repository(api).widgetWeather(taipei)
+        val weather = repository(api).briefWeather(taipei, refresh = false)
 
         assertEquals(24.5, weather.temperature)
         assertNull(weather.alerts)
+    }
+
+    @Test
+    fun aCycloneAnalysedWithinADayIsShownWithItsDistance() = runBlocking {
+        // The fixture's latest analysis is 2026-11-11 14:00, at 28.9N 149.9E.
+        val snapshot = repository(api(), at = OffsetDateTime.parse("2026-11-11T20:00:00+08:00")).loadForPlace(taipei)
+
+        val cyclone = checkNotNull(snapshot.cyclones).single()
+        assertEquals("查帕卡", cyclone.name)
+        // 中正區 is at 25.05N 121.52E, about 2,900 km to the west.
+        assertTrue(checkNotNull(cyclone.distanceKm) in 2800.0..3000.0)
+    }
+
+    @Test
+    fun aCycloneNotAnalysedForADayIsLeftOut() = runBlocking {
+        // On 2026-12-07 the list still held this cyclone, last analysed on 11-11.
+        val snapshot = repository(api(), at = OffsetDateTime.parse("2026-12-07T14:00:00+08:00")).loadForPlace(taipei)
+
+        assertEquals(emptyList<TropicalCyclone>(), snapshot.cyclones)
+    }
+
+    @Test
+    fun cycloneFailureStillShowsTheWeather() = runBlocking {
+        val snapshot = repository(api(override = failing("W-C0034-005"))).loadForPlace(taipei)
+
+        assertNull(snapshot.cyclones)
+        assertNotNull(snapshot.current)
     }
 
     @Test
@@ -567,7 +596,7 @@ class WeatherRepositoryTest {
         assertEquals(
             setOf(
                 "O-A0003-001", "O-A0001-001", "F-D0047-061", "F-D0047-063", "W-C0033-001", "W-C0033-002",
-                "A-B0062-001", "E-A0015-001", "E-A0016-001", "O-A0002-001",
+                "A-B0062-001", "E-A0015-001", "E-A0016-001", "O-A0002-001", "W-C0034-005",
             ),
             api.calls.drop(afterCoordinates).map { it.dataset }.toSet(),
         )

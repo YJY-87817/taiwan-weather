@@ -43,6 +43,7 @@ internal object AppIcons {
     val Error = stroke(circle(12f, 12f, 9f), "M12 7.5v5.5M12 16.2v.3", width = 2f)
     val Info = stroke(circle(12f, 12f, 9f), "M12 11v5.5M12 7.8v.3", width = 2f)
     val Offline = stroke("M3 3l18 18", "M8.5 16.5a5 5 0 0 1 7 0", "M5 12.9a10 10 0 0 1 5-2.7M14.5 10.4a10 10 0 0 1 4.5 2.5", "M12 20h.01")
+    val List = stroke("M9 6h11M9 12h11M9 18h11", "M4.5 6h.01M4.5 12h.01M4.5 18h.01", width = 2f)
     val Bell = stroke("M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z", "M10 20.5a2 2 0 0 0 4 0")
     val Key = stroke(circle(8f, 15f, 4f), "M11 12l8.5-8.5M16 7l2.5 2.5M14 9l2 2")
     val Visibility = stroke("M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z", circle(12f, 12f, 3f))

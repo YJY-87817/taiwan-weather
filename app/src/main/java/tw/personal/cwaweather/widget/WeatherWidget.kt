@@ -33,9 +33,12 @@ import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import tw.personal.cwaweather.MainActivity
 import tw.personal.cwaweather.R
+import tw.personal.cwaweather.data.BriefWeather
 import tw.personal.cwaweather.data.WidgetStore
-import tw.personal.cwaweather.data.WidgetWeather
 import tw.personal.cwaweather.ui.WeatherKind
+import tw.personal.cwaweather.ui.briefFooter
+import tw.personal.cwaweather.ui.briefRange
+import tw.personal.cwaweather.ui.briefTemperature
 import tw.personal.cwaweather.ui.isNight
 import tw.personal.cwaweather.ui.weatherKind
 
@@ -54,7 +57,7 @@ class WeatherWidget : GlanceAppWidget() {
 }
 
 @Composable
-private fun WidgetContent(weather: WidgetWeather?) {
+private fun WidgetContent(weather: BriefWeather?) {
     val colors = GlanceTheme.colors
     Column(
         GlanceModifier
@@ -90,7 +93,7 @@ private fun WidgetContent(weather: WidgetWeather?) {
         Spacer(GlanceModifier.height(4.dp))
         Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                widgetTemperature(weather),
+                briefTemperature(weather),
                 modifier = GlanceModifier.semantics {
                     contentDescription = weather.temperature?.let { "氣溫 ${"%.1f".format(it)} 度" } ?: "氣溫不明"
                 },
@@ -110,19 +113,19 @@ private fun WidgetContent(weather: WidgetWeather?) {
         weather.weather?.let {
             Text(it, style = TextStyle(color = colors.onSurface, fontSize = 13.sp), maxLines = 1)
         }
-        widgetRange(weather)?.let {
+        briefRange(weather)?.let {
             Text(it, style = TextStyle(color = colors.onSurfaceVariant, fontSize = 12.sp), maxLines = 1)
         }
         Spacer(GlanceModifier.defaultWeight())
         Text(
-            widgetFooter(weather),
+            briefFooter(weather),
             style = TextStyle(color = if ((weather.alerts ?: 0) > 0) colors.error else colors.onSurfaceVariant, fontSize = 11.sp),
             maxLines = 1,
         )
     }
 }
 
-private fun weatherIcon(weather: WidgetWeather): Int? {
+private fun weatherIcon(weather: BriefWeather): Int? {
     val night = weather.observedAt?.let(::isNight) ?: false
     return when (weatherKind(weather.weather)) {
         WeatherKind.Clear -> if (night) R.drawable.widget_moon else R.drawable.widget_sun
