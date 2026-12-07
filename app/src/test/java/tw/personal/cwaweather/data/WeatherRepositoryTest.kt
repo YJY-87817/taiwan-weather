@@ -255,6 +255,27 @@ class WeatherRepositoryTest {
     }
 
     @Test
+    fun widgetWeatherAsksOnlyForTheObservationAndTheAlertList() = runBlocking {
+        val api = api(synoptic = stationsJson("新北市", "新店區", 24.96, 121.51))
+        val weather = repository(api).widgetWeather(newTaipeiXindian)
+
+        assertEquals(newTaipeiXindian, weather.place)
+        assertEquals(24.5, weather.temperature)
+        assertEquals("晴", weather.weather)
+        assertEquals(1, weather.alerts)
+        assertEquals(setOf("O-A0003-001", "W-C0033-001"), api.calls.map { it.dataset }.toSet())
+    }
+
+    @Test
+    fun widgetWeatherStillShowsTheTemperatureWhenAlertsCannotBeRead() = runBlocking {
+        val api = api(override = failing("W-C0033-001"))
+        val weather = repository(api).widgetWeather(taipei)
+
+        assertEquals(24.5, weather.temperature)
+        assertNull(weather.alerts)
+    }
+
+    @Test
     fun forecastsAskOnlyForTheTownAndTheNeededElements() = runBlocking {
         val api = api()
         repository(api).loadForPlace(taipei)

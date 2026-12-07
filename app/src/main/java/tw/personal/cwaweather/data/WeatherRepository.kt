@@ -4,6 +4,7 @@ import android.content.Context
 import java.io.File
 import java.time.OffsetDateTime
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -19,7 +20,7 @@ class WeatherRepository(
     private val rainGauges: RainGaugeStore,
     private val now: () -> OffsetDateTime = OffsetDateTime::now,
     private val clock: () -> Long = System::currentTimeMillis,
-) : WeatherSource, WarningSource {
+) : WeatherSource, WarningSource, WidgetSource {
     override suspend fun verifyKey(candidate: String) = verify(candidate)
 
     override suspend fun loadForPlace(place: Place, refresh: Boolean): WeatherSnapshot =
@@ -43,6 +44,31 @@ class WeatherRepository(
 
     override suspend fun earthquakes(county: String): List<Earthquake> = withContext(Dispatchers.IO) {
         earthquakesIn(county, Load(refresh = false))
+    }
+
+    /**
+     * Only the observation and the county's alert list, without forecasts, so that refreshing
+     * the widget costs as little as it can. The town's kept position stands in for the forecast's.
+     */
+    override suspend fun widgetWeather(place: Place): WidgetWeather = withContext(Dispatchers.IO) {
+        val load = Load(refresh = false)
+        coroutineScope {
+            val current = async { currentForPlace(place, load, CompletableDeferred(townPositions[place])) }
+            // The list names the alerts; their full text (W-C0033-002) is not needed to count them.
+            val alerts = async {
+                optional { parseAlerts(load.fetch("W-C0033-001"), JsonObject(emptyMap()), place.county, now()).size }
+            }
+            val station = current.await()?.station
+            WidgetWeather(
+                place = place,
+                temperature = station?.temperature,
+                weather = station?.weather,
+                high = station?.dailyHigh,
+                low = station?.dailyLow,
+                alerts = alerts.await(),
+                observedAt = station?.observedAt,
+            )
+        }
     }
 
     override suspend fun towns(county: String): List<String> = withContext(Dispatchers.IO) {

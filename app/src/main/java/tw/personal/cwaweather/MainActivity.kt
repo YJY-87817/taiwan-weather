@@ -25,6 +25,7 @@ import tw.personal.cwaweather.data.NotificationSettings
 import tw.personal.cwaweather.ui.TaiwanWeatherTheme
 import tw.personal.cwaweather.ui.WeatherScreen
 import tw.personal.cwaweather.ui.windowBackground
+import tw.personal.cwaweather.widget.WidgetUpdateWorker
 
 class MainActivity : ComponentActivity() {
     private val viewModel: WeatherViewModel by viewModels { WeatherViewModel.Factory }
@@ -56,6 +57,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // Puts the check back after an update or a cleared app cache, which can drop scheduled work.
         WeatherCheckWorker.schedule(this, NotificationSettings(this).anyEnabled)
+        WidgetUpdateWorker.schedule(this, WidgetUpdateWorker.hasWidgets(this))
         val settings = getSharedPreferences("settings", MODE_PRIVATE)
         applyTheme(settings.getBoolean(KEY_DARK_THEME, false))
 

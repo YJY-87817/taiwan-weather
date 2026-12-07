@@ -1,5 +1,6 @@
 package tw.personal.cwaweather
 
+import androidx.glance.appwidget.updateAll
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.viewModelScope
@@ -27,6 +28,9 @@ import tw.personal.cwaweather.data.PlaceStore
 import tw.personal.cwaweather.data.WeatherRepository
 import tw.personal.cwaweather.data.WeatherSnapshot
 import tw.personal.cwaweather.data.WeatherSource
+import tw.personal.cwaweather.data.WidgetStore
+import tw.personal.cwaweather.data.widgetWeatherFrom
+import tw.personal.cwaweather.widget.WeatherWidget
 
 data class WeatherUiState(
     val loading: Boolean = false,
@@ -59,6 +63,8 @@ class WeatherViewModel(
     /** Starts the background check when anything is to be notified, and stops it when nothing is. */
     private val scheduleChecks: (enabled: Boolean) -> Unit,
     private val clock: () -> Long = System::currentTimeMillis,
+    /** Hands each loaded screen to the home screen widget, which then needs no request of its own. */
+    private val publishWidget: suspend (WeatherSnapshot) -> Unit = {},
 ) : ViewModel() {
     private val state = MutableStateFlow(
         WeatherUiState(
@@ -236,6 +242,13 @@ class WeatherViewModel(
                     it.copy(loading = false, place = snapshot.place, snapshot = snapshot, lastShown = snapshot.place)
                 }
                 lastLoaded = state.value
+                try {
+                    publishWidget(snapshot)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // The widget keeps what it had; the screen has what matters.
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -280,6 +293,12 @@ class WeatherViewModel(
                     locationProvider = FusedLocationProvider(application),
                     notifications = NotificationSettings(application),
                     scheduleChecks = { enabled -> WeatherCheckWorker.schedule(application, enabled) },
+                    publishWidget = { snapshot ->
+                        widgetWeatherFrom(snapshot)?.let { weather ->
+                            WidgetStore(application).save(weather)
+                            WeatherWidget().updateAll(application)
+                        }
+                    },
                 )
             }
         }

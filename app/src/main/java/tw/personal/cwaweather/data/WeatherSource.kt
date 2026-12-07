@@ -32,3 +32,8 @@ interface WarningSource {
     /** The reports that shook the county, newest first. */
     suspend fun earthquakes(county: String): List<Earthquake>
 }
+
+/** What the home screen widget needs: the current weather and whether alerts are in force, and nothing more. */
+fun interface WidgetSource {
+    suspend fun widgetWeather(place: Place): WidgetWeather
+}

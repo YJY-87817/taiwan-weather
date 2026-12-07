@@ -76,6 +76,7 @@ class WeatherViewModelTest {
 
     private val notifications = NotificationSettings(FakeSharedPreferences())
     private val scheduled = mutableListOf<Boolean>()
+    private val published = mutableListOf<Place>()
 
     private fun viewModel() = WeatherViewModel(
         credentials,
@@ -85,6 +86,7 @@ class WeatherViewModelTest {
         notifications,
         scheduleChecks = { scheduled += it },
         clock = { 1_000L },
+        publishWidget = { published += it.place },
     )
 
     @Before
@@ -564,5 +566,15 @@ class WeatherViewModelTest {
         viewModel.selectPlace(kaohsiung)
 
         assertEquals(taipei, places.lastShown)
+    }
+
+    @Test
+    fun eachLoadedScreenGoesToTheWidgetButAFailedOneDoesNot() {
+        source.forPlace = { if (it == taipei) snapshot(it) else throw IOException("down") }
+        val viewModel = viewModel()
+        viewModel.selectPlace(taipei)
+        viewModel.selectPlace(kaohsiung)
+
+        assertEquals(listOf(taipei), published)
     }
 }
