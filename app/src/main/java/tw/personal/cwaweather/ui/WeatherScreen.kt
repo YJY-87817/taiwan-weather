@@ -78,6 +78,7 @@ import tw.personal.cwaweather.data.DailyForecast
 import tw.personal.cwaweather.data.Earthquake
 import tw.personal.cwaweather.data.HourlyForecast
 import tw.personal.cwaweather.data.Place
+import tw.personal.cwaweather.data.Rainfall
 import tw.personal.cwaweather.data.SunTimes
 import tw.personal.cwaweather.data.TAIWAN_OFFSET
 import tw.personal.cwaweather.data.WeatherAlert
@@ -185,7 +186,7 @@ fun WeatherScreen(
                 when {
                     current != null -> {
                         item { CurrentHero(current) }
-                        item { Readings(current, rainChance = hourly?.firstOrNull()?.rainChance) }
+                        item { Readings(current, rainChance = hourly?.firstOrNull()?.rainChance, rainfall = snapshot.rainfall) }
                         item { StationLine(current, snapshot.place) }
                     }
                     snapshot.currentUnavailable -> item {
@@ -556,8 +557,9 @@ private fun temperatureText(value: Double?) = buildAnnotatedString {
 }
 
 @Composable
-private fun Readings(current: CurrentWeather, rainChance: Int?) {
+private fun Readings(current: CurrentWeather, rainChance: Int?, rainfall: Rainfall?) {
     val station = current.station
+    var showRainfall by rememberSaveable { mutableStateOf(false) }
     val tiles: List<@Composable () -> Unit> = listOf(
         { ReadingTile(AppIcons.Humidity, "濕度", station.humidity?.roundToInt()?.toString(), "%") },
         {
@@ -575,7 +577,24 @@ private fun Readings(current: CurrentWeather, rainChance: Int?) {
             }
         },
         { ReadingTile(AppIcons.Umbrella, "降雨機率", rainChance?.toString(), "%") },
-        { ReadingTile(AppIcons.Rain, "本日雨量", rainText(station).removeSuffix(" mm").takeUnless { it == "—" }, if (station.precipitationTrace) "" else "mm") },
+        {
+            ReadingTile(
+                AppIcons.Rain,
+                "本日雨量",
+                rainText(station).removeSuffix(" mm").takeUnless { it == "—" },
+                if (station.precipitationTrace) "" else "mm",
+                onClick = rainfall?.let { { showRainfall = !showRainfall } },
+                onClickLabel = if (showRainfall) "收合累積雨量" else "展開累積雨量",
+            ) {
+                if (rainfall != null) {
+                    Icon(
+                        if (showRainfall) AppIcons.ExpandLess else AppIcons.ExpandMore,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        },
         {
             ReadingTile(AppIcons.Sun, "紫外線", station.uvIndex?.roundToInt()?.toString(), "") {
                 station.uvIndex?.let { Text(uvLevel(it), style = MaterialTheme.typography.bodySmall) }
@@ -589,6 +608,40 @@ private fun Readings(current: CurrentWeather, rainChance: Int?) {
                 row.forEach { tile -> Box(Modifier.weight(1f)) { tile() } }
             }
         }
+        if (showRainfall && rainfall != null) RainfallPanel(rainfall, sameStation = rainfall.stationId == station.id)
+    }
+}
+
+/** Rain over the past hours and days, opened from the day's rain tile. */
+@Composable
+private fun RainfallPanel(rainfall: Rainfall, sameStation: Boolean) {
+    val variant = MaterialTheme.colorScheme.onSurfaceVariant
+    Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("累積雨量", style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(
+                    "1 小時" to rainfall.pastHour,
+                    "3 小時" to rainfall.past3Hours,
+                    "24 小時" to rainfall.past24Hours,
+                    "3 天" to rainfall.past3Days,
+                ).forEach { (label, amount) ->
+                    Column(Modifier.weight(1f)) {
+                        Text("過去 $label", style = MaterialTheme.typography.bodySmall, color = variant, maxLines = 1)
+                        Text(rainAmountText(amount), style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                    }
+                }
+            }
+            // Another gauge's figures would not add up with the day's rain above, so it is named.
+            Text(
+                listOfNotNull(
+                    if (sameStation) null else "${rainfall.stationName}雨量站",
+                    rainfall.observedAt?.let { "${it.inTaiwan().format(timeOnlyFormat)} 觀測" },
+                ).joinToString("・"),
+                style = MaterialTheme.typography.bodySmall,
+                color = variant,
+            )
+        }
     }
 }
 
@@ -598,12 +651,18 @@ private fun ReadingTile(
     label: String,
     value: String?,
     unit: String,
+    onClick: (() -> Unit)? = null,
+    onClickLabel: String? = null,
     extra: (@Composable () -> Unit)? = null,
 ) {
     val variant = MaterialTheme.colorScheme.onSurfaceVariant
     Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
         Column(
-            Modifier.fillMaxWidth().heightIn(min = 96.dp).padding(12.dp),
+            Modifier
+                .fillMaxWidth()
+                .then(if (onClick != null) Modifier.clickable(onClickLabel = onClickLabel, onClick = onClick) else Modifier)
+                .heightIn(min = 96.dp)
+                .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {

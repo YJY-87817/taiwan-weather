@@ -207,4 +207,32 @@ class CwaParsersTest {
         assertTrue(intensityRank("7級") > intensityRank("6強"))
         assertEquals(-1, intensityRank("不明"))
     }
+
+    @Test
+    fun rainGaugesAndTheirRainAreRead() {
+        val root = fixture("rain_gauges.json")
+        val gauges = parseRainGauges(root)
+        assertEquals(5, gauges.size)
+        assertEquals("466920", gauges.first().id)
+
+        val rain = checkNotNull(parseRainfall(root, "466920"))
+        assertEquals("臺北", rain.stationName)
+        assertEquals(RainAmount(0.0), rain.past24Hours)
+        assertNotNull(rain.observedAt)
+        assertNull(parseRainfall(root, "NONE"))
+    }
+
+    @Test
+    fun traceAndMissingRainAreToldApart() {
+        val root = Json.parseToJsonElement(
+            """{"records":{"Station":[{"StationId":"G","StationName":"站","RainfallElement":{
+               "Past1hr":{"Precipitation":"T"},"Past3hr":{"Precipitation":"-998.00"},
+               "Past24hr":{"Precipitation":"12.5"}}}]}}""",
+        ).jsonObject
+        val rain = checkNotNull(parseRainfall(root, "G"))
+        assertEquals(RainAmount(null, trace = true), rain.pastHour)
+        assertEquals(RainAmount(null), rain.past3Hours)
+        assertEquals(RainAmount(12.5), rain.past24Hours)
+        assertEquals(RainAmount(null), rain.past3Days)
+    }
 }

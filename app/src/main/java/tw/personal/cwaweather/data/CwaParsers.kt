@@ -88,13 +88,19 @@ fun parseAlerts(
         }
 }
 
+/** A station's WGS84 position, or its first position if WGS84 is not given. */
+private fun stationPosition(item: JsonElement?): Coordinates? {
+    val coordinates = item.obj("GeoInfo").arr("Coordinates")
+    val coordinate = coordinates.firstOrNull { it.text("CoordinateName") == "WGS84" } ?: coordinates.firstOrNull()
+    val latitude = coordinate.number("StationLatitude") ?: return null
+    val longitude = coordinate.number("StationLongitude") ?: return null
+    return Coordinates(latitude, longitude)
+}
+
 fun parseStations(root: JsonObject): List<Station> =
     root.obj("records").arr("Station").mapNotNull { item ->
         val geo = item.obj("GeoInfo")
-        val coordinate = geo.arr("Coordinates").firstOrNull { it.text("CoordinateName") == "WGS84" }
-            ?: geo.arr("Coordinates").firstOrNull()
-        val latitude = coordinate.number("StationLatitude") ?: return@mapNotNull null
-        val longitude = coordinate.number("StationLongitude") ?: return@mapNotNull null
+        val (latitude, longitude) = stationPosition(item) ?: return@mapNotNull null
         val element = item.obj("WeatherElement")
         val extreme = element.obj("DailyExtreme")
         Station(
@@ -249,3 +255,29 @@ fun parseEarthquakes(root: JsonObject): List<Earthquake> =
             reportUrl = report.text("Web")?.takeIf { it.startsWith("https://") },
         )
     }
+
+/** Every gauge in a full O-A0002-001 response. */
+fun parseRainGauges(root: JsonObject): List<RainGauge> =
+    root.obj("records").arr("Station").mapNotNull { item ->
+        val id = item.text("StationId") ?: return@mapNotNull null
+        RainGauge(id, stationPosition(item) ?: return@mapNotNull null)
+    }
+
+/** The gauge's accumulated rain, or null if the response does not have that gauge. */
+fun parseRainfall(root: JsonObject, stationId: String): Rainfall? {
+    val item = root.obj("records").arr("Station").firstOrNull { it.text("StationId") == stationId } ?: return null
+    val element = item.obj("RainfallElement")
+    fun amount(key: String): RainAmount {
+        val text = element.obj(key).text("Precipitation")?.trim()
+        return if (text.equals("T", ignoreCase = true)) RainAmount(null, trace = true) else RainAmount(text?.toDoubleOrNull())
+    }
+    return Rainfall(
+        stationId = stationId,
+        stationName = item.text("StationName").orEmpty(),
+        observedAt = parseTime(item.obj("ObsTime").text("DateTime")),
+        pastHour = amount("Past1hr"),
+        past3Hours = amount("Past3hr"),
+        past24Hours = amount("Past24hr"),
+        past3Days = amount("Past3days"),
+    )
+}

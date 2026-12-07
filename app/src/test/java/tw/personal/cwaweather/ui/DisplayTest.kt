@@ -11,6 +11,7 @@ import org.junit.Test
 import tw.personal.cwaweather.data.CountyIntensity
 import tw.personal.cwaweather.data.Earthquake
 import tw.personal.cwaweather.data.Place
+import tw.personal.cwaweather.data.RainAmount
 import tw.personal.cwaweather.data.Station
 import tw.personal.cwaweather.data.SunTimes
 
@@ -159,5 +160,12 @@ class DisplayTest {
         assertEquals("規模 4.5・深度 15.9 公里", earthquakeSizeText(quake(4.5, 15.9)))
         assertEquals("規模 4.5", earthquakeSizeText(quake(4.5, null)))
         assertEquals("宜蘭縣 4級、花蓮縣 3級", intensitiesText(quake(4.5, 15.9)))
+    }
+
+    @Test
+    fun rainAmountShowsTraceAndMissingReadings() {
+        assertEquals("1.5 mm", rainAmountText(RainAmount(1.5)))
+        assertEquals("微量", rainAmountText(RainAmount(null, trace = true)))
+        assertEquals("—", rainAmountText(RainAmount(null)))
     }
 }

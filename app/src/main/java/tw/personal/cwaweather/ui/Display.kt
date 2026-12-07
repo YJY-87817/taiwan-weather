@@ -6,6 +6,7 @@ import java.time.format.DateTimeFormatter
 import kotlin.math.roundToInt
 import tw.personal.cwaweather.data.Earthquake
 import tw.personal.cwaweather.data.Place
+import tw.personal.cwaweather.data.RainAmount
 import tw.personal.cwaweather.data.Station
 import tw.personal.cwaweather.data.SunTimes
 import tw.personal.cwaweather.data.inTaiwan
@@ -91,3 +92,10 @@ internal fun earthquakeSizeText(quake: Earthquake): String = listOfNotNull(
 /** 「宜蘭縣 4級、花蓮縣 3級」. */
 internal fun intensitiesText(quake: Earthquake): String =
     quake.intensities.joinToString("、") { "${it.county} ${it.intensity}" }
+
+/** 「1.5 mm」, 「微量」 for rain too slight to measure, or 「—」 when there is no reading. */
+internal fun rainAmountText(amount: RainAmount): String = when {
+    amount.trace -> "微量"
+    amount.millimetres != null -> "%.1f mm".format(amount.millimetres)
+    else -> "—"
+}

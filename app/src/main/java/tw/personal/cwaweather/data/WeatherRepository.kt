@@ -16,7 +16,9 @@ class WeatherRepository(
     private val source: CachedSource,
     private val verify: suspend (String) -> Unit,
     private val townPositions: TownPositionStore,
+    private val rainGauges: RainGaugeStore,
     private val now: () -> OffsetDateTime = OffsetDateTime::now,
+    private val clock: () -> Long = System::currentTimeMillis,
 ) : WeatherSource {
     override suspend fun verifyKey(candidate: String) = verify(candidate)
 
@@ -32,7 +34,7 @@ class WeatherRepository(
             source.prune()
             val load = Load(refresh)
             val (place, current) = resolveByCoordinates(latitude, longitude, load)
-            snapshot(place, load) { current }
+            snapshot(place, load, device = Coordinates(latitude, longitude)) { current }
         }
 
     override suspend fun towns(county: String): List<String> = withContext(Dispatchers.IO) {
@@ -68,6 +70,7 @@ class WeatherRepository(
     private suspend fun snapshot(
         place: Place,
         load: Load,
+        device: Coordinates? = null,
         current: suspend (townCoordinates: Deferred<Coordinates?>) -> CurrentWeather?,
     ) =
         coroutineScope {
@@ -82,6 +85,12 @@ class WeatherRepository(
             val alerts = async { alerts(place.county, load) }
             val sun = async { optional { sunTimes(place.county, load) } }
             val earthquakes = async { optional { earthquakes(place.county, load) } }
+            // Waits for the observation, since it reads the same station's gauge where it can.
+            val rainfall = async {
+                observation.await().getOrNull()?.let { current ->
+                    optional { rainfall(current.station, device ?: townCoordinates.await(), load) }
+                }
+            }
 
             val currentResult = observation.await()
             val hourlyResult = threeDay.await().map { root ->
@@ -101,6 +110,7 @@ class WeatherRepository(
                 currentUnavailable = currentResult.isFailure,
                 sun = sun.await(),
                 earthquakes = earthquakes.await(),
+                rainfall = rainfall.await(),
             )
         }
 
@@ -224,6 +234,49 @@ class WeatherRepository(
             .take(EARTHQUAKES_SHOWN)
     }
 
+    /**
+     * Reads the gauge at [station] if it is one, otherwise the gauge nearest to [near] (the town's
+     * centre or the device), or to the station when that is not known. A gauge that has gone from
+     * CWA's data gets the list downloaded again, at most once a day, and another gauge picked.
+     */
+    private suspend fun rainfall(station: Station, near: Coordinates?, load: Load): Rainfall? {
+        var gauges = rainGauges(RAIN_GAUGE_LIST_MAX_AGE_MILLIS)
+        repeat(2) { attempt ->
+            val id = pickGauge(station, near, gauges) ?: return null
+            parseRainfall(load.fetch(RAIN_DATASET, mapOf("StationId" to id)), id)?.let { return it }
+            if (attempt == 0) gauges = rainGauges(RAIN_GAUGE_LIST_MIN_AGE_MILLIS)
+        }
+        return null
+    }
+
+    private fun pickGauge(station: Station, near: Coordinates?, gauges: List<RainGauge>): String? {
+        if (gauges.any { it.id == station.id }) return station.id
+        val point = near ?: Coordinates(station.latitude, station.longitude)
+        return gauges.minByOrNull {
+            distanceKm(point.latitude, point.longitude, it.position.latitude, it.position.longitude)
+        }?.id
+    }
+
+    /**
+     * The kept gauge list while it is younger than [maxAgeMillis], otherwise a new download.
+     * A failed download falls back to the kept list, however old.
+     */
+    private suspend fun rainGauges(maxAgeMillis: Long): List<RainGauge> {
+        val kept = rainGauges.read()
+        if (kept != null && clock() - kept.savedAt in 0 until maxAgeMillis) return kept.gauges
+        val downloaded = try {
+            // Its own tracker: an old list is not old weather, so it must not mark the screen offline.
+            parseRainGauges(source.fetch(RAIN_DATASET, emptyMap(), OfflineTracker(), freshMillis = 0))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return kept?.gauges ?: throw e
+        }
+        if (downloaded.isEmpty()) return kept?.gauges.orEmpty()
+        runCatching { rainGauges.save(KeptRainGauges(clock(), downloaded)) }
+        return downloaded
+    }
+
     private fun Station.inTown(place: Place) = county == place.county && town == place.town
 
     companion object {
@@ -245,10 +298,19 @@ class WeatherRepository(
         private const val EARTHQUAKES_FRESH_MILLIS = 5L * 60 * 1000
         private const val EARTHQUAKES_SHOWN = 3
 
+        private const val RAIN_DATASET = "O-A0002-001"
+        private const val DAY_MILLIS = 24L * 60 * 60 * 1000
+
+        // New gauges are picked up within a month; a gauge gone missing forces a new list, but
+        // not more than once a day, so a gauge that keeps failing does not cost 1 MB every load.
+        private const val RAIN_GAUGE_LIST_MAX_AGE_MILLIS = 30 * DAY_MILLIS
+        private const val RAIN_GAUGE_LIST_MIN_AGE_MILLIS = DAY_MILLIS
+
         fun create(context: Context, credentials: CredentialStore) = WeatherRepository(
             source = CachedSource(CwaApi.create { credentials.apiKey }, File(context.filesDir, "api-cache")),
             verify = { candidate -> CwaApi.create { candidate }.datastore("W-C0033-001") },
             townPositions = TownPositionStore(context),
+            rainGauges = RainGaugeStore(context),
         )
     }
 }

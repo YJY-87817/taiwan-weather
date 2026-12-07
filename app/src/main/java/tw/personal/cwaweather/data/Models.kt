@@ -83,6 +83,20 @@ data class Earthquake(
     fun intensityIn(county: String): String? = intensities.firstOrNull { it.county == county }?.intensity
 }
 
+/** Rain too slight to measure is reported as "T" and has no amount. */
+data class RainAmount(val millimetres: Double?, val trace: Boolean = false)
+
+/** Accumulated rain at one gauge, usually the station the current weather comes from. */
+data class Rainfall(
+    val stationId: String,
+    val stationName: String,
+    val observedAt: OffsetDateTime?,
+    val pastHour: RainAmount,
+    val past3Hours: RainAmount,
+    val past24Hours: RainAmount,
+    val past3Days: RainAmount,
+)
+
 data class WeatherSnapshot(
     val place: Place,
     /** Null means no station could be found, or with [currentUnavailable] that the data could not be read. */
@@ -100,6 +114,8 @@ data class WeatherSnapshot(
     val sun: SunTimes? = null,
     /** The latest reports that shook the county. Null means they could not be read. */
     val earthquakes: List<Earthquake>? = null,
+    /** Null means there is no current weather, no gauge was found, or the data could not be read. */
+    val rainfall: Rainfall? = null,
 )
 
 /** County-to-dataset IDs from the CWA API documentation. A county's weekly ID is its 3-day ID + 2. */
