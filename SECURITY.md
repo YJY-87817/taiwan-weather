@@ -9,7 +9,7 @@
 ### API 金鑰與機密
 - CWA 授權碼不得硬編碼於原始碼、提交至 Git、寫入 log、Analytics 或可公開取得的 APK 資源。
 - 依專案既有設計將授權碼存於 App 私有空間並以 Android Keystore 保護；不得自行改為明文偏好設定。
-- 不提交 release signing key、keystore、密碼或 CI secrets。
+- 不提交 release signing key、release keystore、密碼或 CI secrets。專案既有的 `app/debug.keystore` 是公開 debug signing key，允許為維持本機與 CI debug APK 簽章一致而提交；此例外不適用於任何 release signing credential。
 
 ### 位置與個人資料
 - 只在功能需要且使用者授權時取得位置；拒絕權限或關閉定位服務時提供合理替代方式。
@@ -30,11 +30,11 @@
 
 ### 依賴與發行
 - 檢查 Gradle 依賴來源、版本與已知漏洞；正式簽章與 debug signing 分離。
-- 發行 APK／AAB 不得包含授權碼、私鑰、測試帳號或開發環境資料。
+- 發行 APK／AAB 不得包含授權碼、release 私鑰、測試帳號或開發環境資料。
 
 ## 弱點回報
 
-請勿在公開 Issue、PR 或討論中張貼可利用的弱點細節、授權碼、簽章金鑰或精確個資。若 repository 已設定 GitHub Security Advisories，請使用私密回報流程；否則以私下方式聯絡 repository 維護者，提供受影響版本、重現步驟、影響及建議修補方式。
+請勿在公開 Issue、PR 或討論中張貼可利用的弱點細節、授權碼、簽章金鑰或精確個資。請透過 [GitHub 私密弱點回報](https://github.com/YJY-87817/taiwan-weather/security/advisories/new) 提交安全性問題。若該功能尚未啟用或連結不可用，請勿改以公開貼文揭露細節；請先透過 GitHub repository 維護者頁面聯絡維護者，請其啟用 Private vulnerability reporting 或提供私密回報管道。
 
 ## 審查依據
 
