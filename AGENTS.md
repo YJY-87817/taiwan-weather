@@ -31,4 +31,4 @@
 ### 提交規則
 - PR 使用 `.github/PULL_REQUEST_TEMPLATE.md`。
 - 每次 commit 前執行可用的 `/code-review`；若環境沒有此指令，明確說明並手動依 `docs/CODE_REVIEW.md` 審查。
-- 不提交 CWA 授權碼、簽章金鑰、個資、位置紀錄或正式環境設定。
+- 不提交 CWA 授權碼、release signing key、release keystore、個資、位置紀錄或正式環境設定。專案既有的 `app/debug.keystore` 是公開 debug signing key，為維持本機與 CI debug APK 簽章一致，允許保留與提交；不得將此例外延伸至任何 release signing credential。
