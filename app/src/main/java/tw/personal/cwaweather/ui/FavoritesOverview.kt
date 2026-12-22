@@ -30,8 +30,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.time.LocalDate
 import tw.personal.cwaweather.OverviewRow
 import tw.personal.cwaweather.data.Place
+import tw.personal.cwaweather.data.TAIWAN_OFFSET
 
 /** Every favorite's current weather on one page; tapping one shows it on the main screen. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -113,7 +115,7 @@ private fun OverviewCard(row: OverviewRow, onClick: () -> Unit) {
                     row.failed && weather == null -> "暫時無法取得"
                     weather == null -> "讀取中…"
                     else -> listOfNotNull(
-                        briefFooter(weather).takeIf { it.isNotEmpty() },
+                        overviewStatus(weather, LocalDate.now(TAIWAN_OFFSET)).takeIf { it.isNotEmpty() },
                         "（未更新）".takeIf { row.failed },
                     ).joinToString("")
                 }

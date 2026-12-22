@@ -36,11 +36,11 @@ import tw.personal.cwaweather.R
 import tw.personal.cwaweather.data.BriefWeather
 import tw.personal.cwaweather.data.WidgetStore
 import tw.personal.cwaweather.ui.WeatherKind
-import tw.personal.cwaweather.ui.briefFooter
 import tw.personal.cwaweather.ui.briefRange
 import tw.personal.cwaweather.ui.briefTemperature
 import tw.personal.cwaweather.ui.isNight
 import tw.personal.cwaweather.ui.weatherKind
+import tw.personal.cwaweather.ui.widgetFooter
 
 /**
  * A 2×2 widget with the current weather at the place the app last showed. It only draws what
@@ -118,7 +118,7 @@ private fun WidgetContent(weather: BriefWeather?) {
         }
         Spacer(GlanceModifier.defaultWeight())
         Text(
-            briefFooter(weather),
+            widgetFooter(weather),
             style = TextStyle(color = if ((weather.alerts ?: 0) > 0) colors.error else colors.onSurfaceVariant, fontSize = 11.sp),
             maxLines = 1,
         )

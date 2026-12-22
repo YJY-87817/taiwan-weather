@@ -1,5 +1,6 @@
 package tw.personal.cwaweather.ui
 
+import java.time.Instant
 import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.format.DateTimeFormatter
@@ -11,6 +12,7 @@ import tw.personal.cwaweather.data.Place
 import tw.personal.cwaweather.data.RainAmount
 import tw.personal.cwaweather.data.Station
 import tw.personal.cwaweather.data.SunTimes
+import tw.personal.cwaweather.data.TAIWAN_OFFSET
 import tw.personal.cwaweather.data.TropicalCyclone
 import tw.personal.cwaweather.data.inTaiwan
 
@@ -148,11 +150,28 @@ internal fun briefRange(weather: BriefWeather): String? {
     return "最高 ${degrees(weather.high)}・最低 ${degrees(weather.low)}"
 }
 
+private val dateClockFormat = DateTimeFormatter.ofPattern("M/d HH:mm")
+
+private fun alertCountText(weather: BriefWeather): String? = weather.alerts?.takeIf { it > 0 }?.let { "特報 $it 則" }
+
 /**
- * The bottom line: how many alerts are in force, and when the reading was taken, so an old
- * reading is not taken for a new one when the widget could not be refreshed.
+ * The widget's bottom line. The reading always has its date: the widget can stay on screen for
+ * days without being redrawn, so the text cannot depend on what day it is. 「觀測」 gives way to
+ * the alert count, to fit the width of two cells.
  */
-internal fun briefFooter(weather: BriefWeather): String = listOfNotNull(
-    weather.alerts?.takeIf { it > 0 }?.let { "特報 $it 則" },
-    weather.observedAt?.let { "${it.inTaiwan().format(clockFormat)} 觀測" },
+internal fun widgetFooter(weather: BriefWeather): String {
+    val alerts = alertCountText(weather)
+    val time = weather.observedAt?.inTaiwan()?.format(dateClockFormat)
+    return listOfNotNull(alerts, time?.let { if (alerts == null) "$it 觀測" else it }).joinToString("・")
+}
+
+/** An overview card's status: alerts, when the reading was taken (dated unless it is from [today]), and offline data. */
+internal fun overviewStatus(weather: BriefWeather, today: LocalDate): String = listOfNotNull(
+    alertCountText(weather),
+    weather.observedAt?.inTaiwan()?.let {
+        "${it.format(if (it.toLocalDate() == today) clockFormat else dateClockFormat)} 觀測"
+    },
+    weather.offlineSince?.let {
+        "離線，${Instant.ofEpochMilli(it).atOffset(TAIWAN_OFFSET).format(dateClockFormat)} 儲存"
+    },
 ).joinToString("・")

@@ -15,6 +15,11 @@ data class BriefWeather(
     /** Alerts in force in the county, or null when they could not be read. */
     val alerts: Int?,
     val observedAt: OffsetDateTime?,
+    /**
+     * Epoch millis of the oldest saved copy used when CWA could not be reached, or null when live.
+     * [WidgetStore] does not keep it: the widget dates every reading instead.
+     */
+    val offlineSince: Long? = null,
 )
 
 /** The brief weather in a screen the app has just loaded, or null when it has no current weather to show. */
@@ -28,6 +33,7 @@ fun briefWeatherFrom(snapshot: WeatherSnapshot): BriefWeather? {
         low = station.dailyLow,
         alerts = snapshot.alerts?.size,
         observedAt = station.observedAt,
+        offlineSince = snapshot.offlineSince,
     )
 }
 
