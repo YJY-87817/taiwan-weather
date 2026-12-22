@@ -269,6 +269,18 @@ class WeatherRepositoryTest {
     }
 
     @Test
+    fun briefWeatherFromASavedCopySaysItIsOffline() = runBlocking {
+        var down = false
+        val repository = repository(api(override = { if (down) throw IOException("down") else null }))
+        assertNull(repository.briefWeather(taipei, refresh = false).offlineSince)
+
+        down = true
+        val offline = repository.briefWeather(taipei, refresh = true)
+        assertEquals(24.5, offline.temperature)
+        assertNotNull(offline.offlineSince)
+    }
+
+    @Test
     fun briefWeatherStillShowsTheTemperatureWhenAlertsCannotBeRead() = runBlocking {
         val api = api(override = failing("W-C0033-001"))
         val weather = repository(api).briefWeather(taipei, refresh = false)

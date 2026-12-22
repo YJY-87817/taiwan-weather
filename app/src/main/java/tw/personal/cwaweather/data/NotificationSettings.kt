@@ -28,7 +28,7 @@ class NotificationSettings(private val prefs: SharedPreferences) {
         val wasOff = quakeThreshold == null
         prefs.edit {
             putString(KEY_QUAKE_THRESHOLD, threshold)
-            if (wasOff && threshold != null) putLong(KEY_LAST_QUAKE, nowMillis)
+            if (wasOff && threshold != null) putLong(KEY_QUAKES_SINCE, nowMillis)
         }
     }
 
@@ -39,10 +39,14 @@ class NotificationSettings(private val prefs: SharedPreferences) {
         get() = prefs.getStringSet(KEY_NOTIFIED_ALERTS, null).orEmpty().toSet()
         set(value) = prefs.edit { putStringSet(KEY_NOTIFIED_ALERTS, value) }
 
-    /** Epoch millis of the latest earthquake notified, or of when the notification was turned on. */
-    var lastQuakeMillis: Long
-        get() = prefs.getLong(KEY_LAST_QUAKE, 0)
-        set(value) = prefs.edit { putLong(KEY_LAST_QUAKE, value) }
+    /** Epoch millis of when the earthquake notification was turned on. */
+    val quakesSinceMillis: Long
+        get() = prefs.getLong(KEY_QUAKES_SINCE, 0)
+
+    /** Keys of the earthquakes already notified; only recent ones are kept. */
+    var notifiedQuakes: Set<String>
+        get() = prefs.getStringSet(KEY_NOTIFIED_QUAKES, null).orEmpty().toSet()
+        set(value) = prefs.edit { putStringSet(KEY_NOTIFIED_QUAKES, value) }
 
     companion object {
         val QUAKE_THRESHOLDS = listOf("3級", "4級", "5弱")
@@ -50,6 +54,9 @@ class NotificationSettings(private val prefs: SharedPreferences) {
         private const val KEY_ALERTS = "alerts_enabled"
         private const val KEY_QUAKE_THRESHOLD = "quake_threshold"
         private const val KEY_NOTIFIED_ALERTS = "notified_alerts"
-        private const val KEY_LAST_QUAKE = "last_quake_millis"
+        private const val KEY_NOTIFIED_QUAKES = "notified_quakes"
+
+        // Earlier versions moved this on to each earthquake notified, which still works as a starting point.
+        private const val KEY_QUAKES_SINCE = "last_quake_millis"
     }
 }

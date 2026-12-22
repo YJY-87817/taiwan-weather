@@ -61,14 +61,17 @@ class WeatherRepository(
                 optional { parseAlerts(load.fetch("W-C0033-001"), JsonObject(emptyMap()), place.county, now()).size }
             }
             val station = current.await()?.station
+            val alertCount = alerts.await()
             BriefWeather(
                 place = place,
                 temperature = station?.temperature,
                 weather = station?.weather,
                 high = station?.dailyHigh,
                 low = station?.dailyLow,
-                alerts = alerts.await(),
+                alerts = alertCount,
                 observedAt = station?.observedAt,
+                // Read only once both requests are done.
+                offlineSince = load.tracker.offlineSince,
             )
         }
     }

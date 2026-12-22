@@ -20,7 +20,8 @@ class BackgroundCheckTest {
     }
 
     private val source = FakeWarnings()
-    private fun check() = runBlocking { BackgroundCheck(source, settings, places).run() }
+    private var now = time("2026-12-07T15:00:00+08:00")
+    private fun check() = runBlocking { BackgroundCheck(source, settings, places) { now.toInstant().toEpochMilli() }.run() }
 
     private fun time(text: String) = OffsetDateTime.parse(text)
 
@@ -31,13 +32,13 @@ class BackgroundCheckTest {
         detail = detail,
     )
 
-    private fun quake(at: String, taipeiIntensity: String) = Earthquake(
+    private fun quake(at: String, intensity: String, county: String = "臺北市") = Earthquake(
         time = time(at),
         area = "臺灣東部海域",
         epicenter = "",
         magnitude = 5.1,
         depthKm = 20.0,
-        intensities = listOf(CountyIntensity("臺北市", taipeiIntensity)),
+        intensities = listOf(CountyIntensity(county, intensity)),
         reportUrl = null,
     )
 
@@ -132,11 +133,75 @@ class BackgroundCheckTest {
     fun changingTheThresholdKeepsTheStartingPoint() {
         settings.setQuakeThreshold("4級", 5_000)
         settings.setQuakeThreshold("3級", 9_000)
-        assertEquals(5_000, settings.lastQuakeMillis)
+        assertEquals(5_000, settings.quakesSinceMillis)
 
         settings.setQuakeThreshold(null, 10_000)
         settings.setQuakeThreshold("3級", 20_000)
-        assertEquals(20_000, settings.lastQuakeMillis)
+        assertEquals(20_000, settings.quakesSinceMillis)
         assertTrue(settings.anyEnabled)
+    }
+
+    @Test
+    fun aReportThatComesOutAfterALaterEarthquakesIsStillNotified() {
+        settings.setQuakeThreshold("3級", 0)
+        val later = quake("2026-12-07T14:03:00+08:00", "3級")
+        val earlier = quake("2026-12-07T14:00:00+08:00", "4級")
+        source.quakes = { listOf(later) }
+        assertEquals(1, check().size)
+
+        source.quakes = { listOf(later, earlier) }
+        assertEquals(listOf("地震：臺北市 震度 4級"), check().map { it.title })
+        assertEquals(emptyList<Notice>(), check())
+    }
+
+    @Test
+    fun oldEarthquakesInANewlyShownCountyAreNotNotified() {
+        settings.setQuakeThreshold("3級", time("2026-12-01T00:00:00+08:00").toInstant().toEpochMilli())
+        source.quakes = {
+            listOf(quake("2026-12-07T13:00:00+08:00", "4級", "宜蘭縣"), quake("2026-12-02T12:32:00+08:00", "4級", "宜蘭縣"))
+        }
+        assertEquals(emptyList<Notice>(), check())
+
+        places.lastShown = Place("宜蘭縣", "南澳鄉")
+        assertEquals(listOf("12/7 13:00・臺灣東部海域・規模 5.1"), check().map { it.text })
+    }
+
+    @Test
+    fun onlyRecentEarthquakesAreRemembered() {
+        settings.setQuakeThreshold("3級", 0)
+        source.quakes = { listOf(quake("2026-12-07T13:00:00+08:00", "4級")) }
+        check()
+        assertEquals(1, settings.notifiedQuakes.size)
+
+        now = time("2026-12-08T13:30:00+08:00")
+        assertEquals(emptyList<Notice>(), check())
+        assertEquals(emptySet<String>(), settings.notifiedQuakes)
+    }
+
+    @Test
+    fun goingBackToACountyDoesNotRepeatItsAlert() {
+        settings.alertsEnabled = true
+        source.alerts = { listOf(alert()) }
+        check()
+        places.lastShown = Place("宜蘭縣", "南澳鄉")
+        assertEquals("宜蘭縣大雨特報", check().single().title)
+
+        places.lastShown = taipei
+        assertEquals(emptyList<Notice>(), check())
+    }
+
+    @Test
+    fun anotherCountysAlertIsForgottenOnceItEnds() {
+        settings.alertsEnabled = true
+        source.alerts = { listOf(alert()) }
+        check()
+        places.lastShown = Place("宜蘭縣", "南澳鄉")
+        source.alerts = { emptyList() }
+        check()
+        assertEquals(1, settings.notifiedAlerts.size)
+
+        now = time("2026-12-07T20:00:00+08:00")
+        check()
+        assertEquals(emptySet<String>(), settings.notifiedAlerts)
     }
 }

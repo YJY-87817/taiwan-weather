@@ -1,5 +1,7 @@
 package tw.personal.cwaweather.data
 
+import java.time.Instant
+import java.time.OffsetDateTime
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.CancellationException
 
@@ -11,12 +13,13 @@ data class Notice(val key: String, val channel: NoticeChannel, val title: String
 /**
  * Works out what to notify for the place the app last showed. New alerts, and alerts extended or
  * reworded since they were notified, are notified; so are earthquakes that shook the county at
- * or above the chosen intensity. Each part that cannot be read is skipped and tried next time.
+ * or above the chosen intensity in the past day. Each part that cannot be read is skipped and tried next time.
  */
 class BackgroundCheck(
     private val source: WarningSource,
     private val settings: NotificationSettings,
     private val places: PlaceStore,
+    private val clock: () -> Long = System::currentTimeMillis,
 ) {
     suspend fun run(): List<Notice> {
         val county = places.lastShown?.county ?: return emptyList()
@@ -39,23 +42,34 @@ class BackgroundCheck(
                 text = alert.end?.let { "有效至 ${it.inTaiwan().format(timeFormat)}" } ?: "點開查看內容",
             )
         }
-        // Only alerts still in force are kept, so the set does not grow and an alert issued again later is new.
-        settings.notifiedAlerts = alerts.map { alertKey(county, it) }.toSet()
+        // Only alerts still in force are kept, so the set does not grow and an alert issued again later is
+        // new. Another county's stay until they end, so going back to that county does not repeat them.
+        val elsewhere = notified.filter { !it.startsWith("alert|$county|") && !hasEnded(it) }
+        settings.notifiedAlerts = alerts.map { alertKey(county, it) }.toSet() + elsewhere
         return notices
     }
 
     private suspend fun earthquakeNotices(county: String): List<Notice> {
         val threshold = settings.quakeThreshold ?: return emptyList()
         val quakes = attempt { source.earthquakes(county) } ?: return emptyList()
-        val since = settings.lastQuakeMillis
+        // The lists go back weeks, and the county or the threshold can have changed since the last check.
+        val cutoff = clock() - QUAKE_MAX_AGE_MILLIS
+        val since = maxOf(settings.quakesSinceMillis, cutoff)
+        // Remembered one by one, since a report can come out after that of a later earthquake.
+        val notified = settings.notifiedQuakes
         val strongEnough = quakes.filter { quake ->
             val intensity = quake.intensityIn(county) ?: return@filter false
-            quake.time.toInstant().toEpochMilli() > since && intensityRank(intensity) >= intensityRank(threshold)
+            quake.time.toInstant().toEpochMilli() > since &&
+                quakeKey(quake) !in notified &&
+                intensityRank(intensity) >= intensityRank(threshold)
         }
-        strongEnough.maxOfOrNull { it.time.toInstant().toEpochMilli() }?.let { settings.lastQuakeMillis = it }
+        val recent = notified.filter { key ->
+            runCatching { Instant.parse(key.removePrefix(QUAKE_PREFIX)).toEpochMilli() > cutoff }.getOrDefault(false)
+        }
+        settings.notifiedQuakes = strongEnough.map(::quakeKey).toSet() + recent
         return strongEnough.map { quake ->
             Notice(
-                key = "quake|${quake.time.toInstant()}",
+                key = quakeKey(quake),
                 channel = NoticeChannel.Earthquakes,
                 title = "地震：$county 震度 ${quake.intensityIn(county)}",
                 text = listOfNotNull(
@@ -81,7 +95,19 @@ class BackgroundCheck(
     private fun alertKey(county: String, alert: WeatherAlert) =
         alertPrefix(county, alert) + "${alert.end}|${alert.detail?.hashCode()}"
 
+    /** Whether the alert behind a kept [alertKey] is over; one without an end time is not. */
+    private fun hasEnded(key: String): Boolean {
+        val end = runCatching { OffsetDateTime.parse(key.split("|")[4]) }.getOrNull() ?: return false
+        return end.toInstant().toEpochMilli() <= clock()
+    }
+
+    private fun quakeKey(quake: Earthquake) = "$QUAKE_PREFIX${quake.time.toInstant()}"
+
     private companion object {
+        const val QUAKE_PREFIX = "quake|"
+
+        /** Long enough for a phone that was offline overnight, short enough not to be old news. */
+        const val QUAKE_MAX_AGE_MILLIS = 24L * 60 * 60 * 1000
         val timeFormat: DateTimeFormatter = DateTimeFormatter.ofPattern("M/d HH:mm")
     }
 }
