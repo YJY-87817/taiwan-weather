@@ -34,7 +34,7 @@
 
 ## 從原始碼建置
 
-需要 JDK 17 以上和 Android SDK Platform 37。安裝 Android Studio 就兩者都有（JDK 在安裝目錄的 `jbr`），可以直接用它開啟專案，或在指令列建置。
+需要 JDK 17 以上和 Android SDK Platform 37.1。安裝 Android Studio 就兩者都有（JDK 在安裝目錄的 `jbr`），可以直接用它開啟專案，或在指令列建置。
 
 Windows：
 
