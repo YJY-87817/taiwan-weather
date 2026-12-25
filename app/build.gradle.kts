@@ -42,7 +42,7 @@ dependencies {
     constraints {
         // play-services-location pulls in fragment 1.1.0 transitively. The app has no fragments, but
         // lint (InvalidFragmentVersionForActivityResult) wants 1.3.0+ next to registerForActivityResult.
-        implementation("androidx.fragment:fragment:1.9.1") {
+        implementation("androidx.fragment:fragment:1.9.2") {
             because("raise the transitive fragment 1.1.0 from play-services-location")
         }
     }
